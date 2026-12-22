@@ -18,6 +18,7 @@
 - 兵力就是火力：人越多，弹幕越密，火力数字跟着涨。
 - 击杀攒能量，手动释放技能：炮艇空袭、相位护盾、军团过载。技能可以升级，到 Lv.4 多一个新效果。
 - 3 个战区共 15 关，每关的主要敌情不同。无尽模式每击破一个首领换一个战区，按得分留纪录，微信版的好友榜也用这个分数。
+- 每开一局用 1 点体力，上限 5 点，用掉第一点后 5 小时一次回满。战败可以复活：闯关每局 1 次，无尽 2 次。
 - 局外可以升级、买武器、做每日任务、领战功。
 
 11 种怪随关卡逐步登场，第一次遇到时会提示打法：
@@ -67,10 +68,10 @@ node .work/bal.mjs stage     # 还可以用 weapon、endless、eseeds
 
 ## 接广告和统计
 
-玩法和界面只调用 `src/services.ts`。写一个 `AdProvider`，在 `src/main.ts` 里用 `useAds()` 登记，战败复活、金币翻倍的按钮和回基地时的插屏就会自动出现；没登记时界面上没有任何广告入口。统计同理，用 `useTrack()` 登记上报函数。
+广告只有两处：体力回满和战败复活（闯关每局 1 次，无尽 2 次）。玩法和界面只调用 `src/services.ts`。没登记广告时这两处点了直接给；写一个 `AdProvider`，在 `src/main.ts` 里用 `useAds()` 登记后，就变成看完广告才给。统计同理，用 `useTrack()` 登记上报函数。
 
 ```ts
-useAds({ get ready() { return sdk.loaded; }, reward: spot => sdk.playRewarded(spot), inter: () => sdk.playInterstitial() });
+useAds({ get ready() { return sdk.loaded; }, reward: spot => sdk.playRewarded(spot) });
 useTrack((name, data) => sdk.report(name, data));
 ```
 
