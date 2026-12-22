@@ -1,0 +1,124 @@
+// ============ 界面：标题 / 关卡 / 军械库 / 战功 / 战斗 HUD / 结算 ============
+import { I } from './icons'; import { audio } from './audio'; import { haptic, vib } from './haptics'; import { save, persist, wipe } from './store'; import { Game, type Hud } from './game';
+import { WEAPONS, WEAPON_IDS, WEAPON_PRICE, SKILLS, SKILL_IDS, TALENTS, talentCost, ZONES, STAGES, BOSSES, bossOf, type SkillId, type WeaponId } from './data'; import type { Sim, BossState } from './sim';
+const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector(s) as T, B = import.meta.env.BASE_URL + 'assets/ui/';
+const fmt = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e5 ? (n / 1e3).toFixed(0) + 'K' : Math.round(n).toLocaleString('en-US'), clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const zoneOf = (s: number) => Math.min(3, Math.floor((s - 1) / 5) + 1), code = (s: number) => `${zoneOf(s)}-${(s - 1) % 5 + 1}`;
+interface Merit { id: string; name: string; goal: number; cur: () => number; coin: number }
+const cleared = () => Object.keys(save.stars).length, starSum = () => Object.values(save.stars).reduce((a, b) => a + b, 0);
+const MERITS: Merit[] = [
+  { id: 'k1', name: '累计击毁 2,000 个目标', goal: 2000, cur: () => save.total.kills, coin: 300 }, { id: 'k2', name: '累计击毁 20,000 个目标', goal: 20000, cur: () => save.total.kills, coin: 1500 }, { id: 'k3', name: '累计击毁 100,000 个目标', goal: 1e5, cur: () => save.total.kills, coin: 5000 },
+  { id: 'c1', name: '守住天穹大桥（通关 1-5）', goal: 5, cur: cleared, coin: 800 }, { id: 'c2', name: '穿越赤炉裂谷（通关 2-5）', goal: 10, cur: cleared, coin: 1600 }, { id: 'c3', name: '光复霓虹夜都（通关 3-5）', goal: 15, cur: cleared, coin: 3200 },
+  { id: 's1', name: '获得 15 颗星', goal: 15, cur: starSum, coin: 900 }, { id: 's2', name: '获得全部 45 颗星', goal: 45, cur: starSum, coin: 4000 }, { id: 'e1', name: '无尽模式击破 2 个首领', goal: 2, cur: () => save.best?.bosses ?? 0, coin: 1000 }, { id: 'e2', name: '无尽模式击破 5 个首领', goal: 5, cur: () => save.best?.bosses ?? 0, coin: 3000 }, { id: 'w1', name: '集齐 5 种武器', goal: 5, cur: () => save.owned.length, coin: 2000 },
+];
+const stars = (n: number) => `<span class="stars">${[0, 1, 2].map(i => `<i class="${i < n ? 'on' : ''}">${I.star}</i>`).join('')}</span>`;
+const btn = (cls: string, act: string, html: string, dis = false) => `<button class="btn ${cls}" data-act="${act}" ${dis ? 'disabled' : ''}><span>${html}</span></button>`;
+
+export class UI implements Hud {
+  g!: Game; private scr = ''; private zone = 1; private sel = 1; private tab: 'talent' | 'weapon' | 'skill' = 'talent'; private last: Record<string, string> = {}; private toastT = 0; private lastCombo = 0; private skillReady = false; private menShown = 0; private from = 'title';
+  constructor(private root: HTMLElement) {
+    root.addEventListener('click', e => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]'); if (!b || (b as HTMLButtonElement).disabled) return; const [a, v] = b.dataset.act!.split(':'); audio.unlock(); haptic('tap'); audio.play(a === 'go' || a === 'endless' ? 'confirm' : 'click', 0.8); this.act(a, v); });
+    // 技能键用 pointerdown：另一只手指正在拖动时，手机不会派发 click
+    root.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).closest('#sk')) { audio.unlock(); this.g.skill(); } });
+    root.addEventListener('input', e => { const i = e.target as HTMLInputElement; if (i.dataset.vol) { save.set[i.dataset.vol as 'sfx'] = Number(i.value) / 100; i.style.setProperty('--v', i.value + '%'); audio.vol(save.set.sfx, save.set.music); persist(); } });
+    this.sel = Math.min(STAGES, save.stage); this.zone = zoneOf(this.sel);
+  }
+  // ---------------------------------------------------------------- 路由
+  private set(k: string, sel: string, v: string, html = false) { if (this.last[k] === v) return; this.last[k] = v; const e = $(sel); if (e) { if (html) e.innerHTML = v; else e.textContent = v; } }
+  show(name: string) {
+    this.scr = name; this.last = {}; this.root.dataset.scr = name; const f = (this as unknown as Record<string, () => string>)['v_' + name]; $('#screen').innerHTML = f ? f.call(this) : ''; $('#screen').className = 'scr ' + name; $('#hud').hidden = name !== '' ; if (name && name !== 'pause' && name !== 'win' && name !== 'lose' && name !== 'endlessover' && !(name === 'settings' && this.from === 'pause')) void audio.music('title');
+  }
+  private act(a: string, v = '') {
+    const g = this.g;
+    switch (a) {
+      case 'title': case 'map': case 'armory': case 'merit': this.show(a); break;
+      case 'settings': this.from = this.scr === 'pause' ? 'pause' : 'title'; this.show('settings'); break; case 'setback': this.show(this.from); break;
+      case 'zone': this.zone = +v; this.sel = Math.max((this.zone - 1) * 5 + 1, Math.min(this.zone * 5, save.stage)); this.show('map'); break; case 'stage': this.sel = +v; this.show('map'); break; case 'tab': this.tab = v as 'talent'; this.show('armory'); break;
+      case 'go': void this.run(v ? +v : this.sel); break; case 'endless': void this.run('endless'); break;
+      case 'resume': this.show(''); g.pause(false); break; case 'retry': void this.run(g.level?.endless ? 'endless' : g.level?.stage ?? 1); break; case 'quit': g.mode = 'menu'; audio.duck(false); this.show('title'); break;
+      case 'pause': if (g.mode === 'play') { g.pause(true); this.show('pause'); } break;
+      case 'up': { const t = TALENTS.find(t => t.id === v)!, l = save.tal[v], c = talentCost(t, l); if (l < t.max && save.coins >= c) { save.coins -= c; save.tal[v]++; persist(); audio.play('reward'); haptic('good'); this.show('armory'); } break; }
+      case 'buy': { const id = v as WeaponId; if (!save.owned.includes(id) && save.coins >= WEAPON_PRICE[id]) { save.coins -= WEAPON_PRICE[id]; save.owned.push(id); save.weapon = id; persist(); audio.play('weapon'); haptic('good'); this.show('armory'); } break; }
+      case 'equip': save.weapon = v as WeaponId; persist(); audio.play('weapon', 0.7); this.show('armory'); break; case 'pick': save.skill = v as SkillId; persist(); this.show('armory'); break;
+      case 'claim': { const m = MERITS.find(m => m.id === v)!; if (m.cur() >= m.goal && !save.claimed.includes(v)) { save.claimed.push(v); save.coins += m.coin; persist(); audio.play('reward'); haptic('good'); this.show('merit'); } break; }
+      case 'vib': save.set.vib = vib.on = !save.set.vib; persist(); haptic('good'); this.show('settings'); break; case 'q': save.set.q = +v; persist(); g.setQuality(+v); this.show('settings'); break;
+      case 'wipe': if (v === '1') { wipe(); this.sel = this.zone = 1; this.show('title'); } else $('#wipe').innerHTML = btn('red sm', 'wipe:1', '确认清除全部进度'); break;
+    }
+  }
+  private async run(s: number | 'endless') { audio.duck(false); if (s !== 'endless') { this.sel = s; this.zone = zoneOf(s); } await this.g.start(s); this.enter(); }
+  enter() { this.show(''); this.hudInit(); }
+  loading(on: boolean) { this.root.classList.toggle('loading', on); }
+
+  // ---------------------------------------------------------------- 菜单
+  private top(title = '', en = '', back = 'title') { return `<header class="top">${title ? `<button class="ib" data-act="${back}">${I.back}</button><h2>${title}<small>${en}</small></h2>` : '<i></i>'}<div class="coin">${I.coin}<b>${fmt(save.coins)}</b></div>${title ? '' : `<button class="ib" data-act="settings">${I.gear}</button>`}</header>`; }
+  v_title() {
+    const s = Math.min(STAGES, save.stage), z = ZONES[zoneOf(s) - 1], can = TALENTS.some(t => save.tal[t.id] < t.max && save.coins >= talentCost(t, save.tal[t.id])), claim = MERITS.some(m => m.cur() >= m.goal && !save.claimed.includes(m.id));
+    return `<div class="cover"><img src="${B}cover.webp" alt=""></div><div class="shade"></div>${this.top()}<img class="logo" src="${B}logo.webp" alt="Gate Legion"><p class="tag"><i></i>穿过闸门 · 集结军团 · 碾碎虫潮<i></i></p>
+    <div class="dock">${btn('go', 'go:' + s, `<em>${code(s)}</em><strong>出 击</strong><small>${z.name}</small>`)}
+      <div class="row">${btn('alt', 'endless', `${I.inf}<strong>无尽</strong><small>${save.best ? fmt(save.best.score) : '挑战极限'}</small>`, cleared() < 1)}${btn('alt' + (can ? ' dot' : ''), 'armory', `${I.atk}<strong>军械库</strong><small>${can ? '可强化' : '武器 · 天赋'}</small>`)}${btn('alt', 'map', `${I.map}<strong>战区</strong><small>${starSum()} / 45 星</small>`)}${btn('alt' + (claim ? ' dot' : ''), 'merit', `${I.trophy}<strong>战功</strong><small>${save.claimed.length} / ${MERITS.length}</small>`)}</div>${cleared() < 1 ? '<p class="hint">通关 1-1 后开启无尽模式</p>' : ''}</div>`;
+  }
+  v_map() {
+    const z = ZONES[this.zone - 1], first = (this.zone - 1) * 5 + 1, s = this.sel, locked = s > save.stage, b = BOSSES[bossOf(s)];
+    return `${this.top('战区', 'SECTORS')}<nav class="tabs">${ZONES.map(q => `<button data-act="zone:${q.id}" class="${q.id === this.zone ? 'on' : ''}"><b>${q.name}</b><small>${q.sub}</small></button>`).join('')}</nav>
+    <div class="vista"><img src="${B}zone${this.zone}.webp" alt=""><div><h3>${z.name}</h3><p>${z.desc}</p></div></div>
+    <div class="path">${[0, 1, 2, 3, 4].map(i => { const n = first + i, lk = n > save.stage; return `<button data-act="stage:${n}" class="node ${n === s ? 'on' : ''} ${lk ? 'lk' : ''} ${save.stars[n] ? 'ok' : ''}"><b>${lk ? I.lock : code(n)}</b>${stars(save.stars[n] ?? 0)}</button>`; }).join('')}</div>
+    <div class="card brief"><img src="${B}bs_${b.id}.webp" alt=""><div><small>目标首领</small><h3>${b.name}</h3><p>${b.title}</p><dl><dt>通关奖励</dt><dd>${I.coin}${fmt(reward(s))}</dd><dt>出战武器</dt><dd style="color:${WEAPONS[save.weapon].css}">${WEAPONS[save.weapon].name}</dd><dt>战术技能</dt><dd style="color:${SKILLS[save.skill].css}">${SKILLS[save.skill].name}</dd></dl></div></div>
+    <div class="foot">${btn('alt slim', 'armory', `${I.atk}<strong>整备</strong>`)}${btn('go slim', 'go:' + s, locked ? '<strong>未解锁</strong>' : `<em>${code(s)}</em><strong>出 击</strong>`, locked)}</div>`;
+  }
+  v_armory() {
+    const T = [['talent', '强化', 'UPGRADE'], ['weapon', '武器', 'WEAPONS'], ['skill', '技能', 'TACTICS']]; let body = '';
+    if (this.tab === 'talent') body = TALENTS.map(t => { const l = save.tal[t.id], mx = l >= t.max, c = talentCost(t, l); return `<div class="card tal"><i class="ic">${I[t.icon]}</i><div><h4>${t.name}<em>Lv.${l}</em></h4><p>${t.desc(l)}${mx ? '' : `<u>${t.desc(l + 1).match(/\d+%?/)![0]}</u>`}</p><div class="pips">${Array.from({ length: t.max }, (_, i) => `<i class="${i < l ? 'on' : ''}"></i>`).join('')}</div></div>${mx ? '<b class="max">已满级</b>' : btn('buy', 'up:' + t.id, `${I.coin}${fmt(c)}`, save.coins < c)}</div>`; }).join('');
+    if (this.tab === 'weapon') body = WEAPON_IDS.map(id => { const w = WEAPONS[id], own = save.owned.includes(id), on = save.weapon === id, bar = (n: string, v: number) => `<li><span>${n}</span><i style="--v:${Math.min(100, v)}%"></i></li>`; return `<div class="card wpn ${on ? 'on' : ''}" style="--c:${w.css}"><img src="${B}ic_${id}.webp" alt=""><div class="inf"><h4>${w.name}<em>${w.tag}</em></h4><p>${w.desc}</p><ul>${bar('伤害', w.dmg * (w.id === 'scatter' ? 3 : 1) * 14)}${bar('射速', w.rate * 18)}${bar('清场', [38, 72, 80, 96, 88][WEAPON_IDS.indexOf(id)])}</ul></div>${on ? `<b class="max">${I.check}出战中</b>` : own ? btn('alt eq', 'equip:' + id, '装备') : btn('buy', 'buy:' + id, `${I.coin}${fmt(WEAPON_PRICE[id])}`, save.coins < WEAPON_PRICE[id])}</div>`; }).join('') + '<p class="note">这里选择开局武器；战场上的补给舱还能临时换装和升级。</p>';
+    if (this.tab === 'skill') body = SKILL_IDS.map(id => { const s = SKILLS[id], on = save.skill === id; return `<div class="card skl ${on ? 'on' : ''}" style="--c:${s.css}"><i class="ic big">${I[id]}</i><div><h4>${s.name}</h4><p>${s.desc}</p></div>${on ? `<b class="max">${I.check}已携带</b>` : btn('alt eq', 'pick:' + id, '携带')}</div>`; }).join('') + '<p class="note">击杀敌人积攒能量，满后点击右下角按钮释放。</p>';
+    return `${this.top('军械库', 'ARMORY')}<nav class="tabs">${T.map(([k, n, e]) => `<button data-act="tab:${k}" class="${k === this.tab ? 'on' : ''}"><b>${n}</b><small>${e}</small></button>`).join('')}</nav><div class="list">${body}</div>`;
+  }
+  v_merit() { return `${this.top('战功', 'MERITS')}<div class="list">${[...MERITS].sort((a, b) => +save.claimed.includes(a.id) - +save.claimed.includes(b.id)).map(m => { const c = Math.min(m.goal, m.cur()), done = save.claimed.includes(m.id); return `<div class="card mer ${done ? 'done' : ''}"><div><h4>${m.name}</h4><div class="bar"><i style="width:${c / m.goal * 100}%"></i></div><small>${fmt(c)} / ${fmt(m.goal)}</small></div>${done ? `<b class="max">${I.check}已领取</b>` : btn('buy', 'claim:' + m.id, `${I.coin}${fmt(m.coin)}`, c < m.goal)}</div>`; }).join('')}</div>`; }
+  v_settings() {
+    const s = save.set, r = (k: 'sfx' | 'music', n: string) => `<label class="sl"><span>${n}</span><input type="range" min="0" max="100" data-vol="${k}" value="${s[k] * 100}" style="--v:${s[k] * 100}%"></label>`;
+    return `${this.top('设置', 'SETTINGS', 'setback')}<div class="list"><div class="card set">${r('sfx', '音效')}${r('music', '音乐')}</div><div class="card set"><div class="ln"><span>手机震动<small>${vib.ios ? 'iPhone 只有轻触反馈，需 iOS 17.4 以上' : vib.ok ? '击杀、爆炸、受击时反馈' : '当前浏览器没有开放震动接口'}</small></span><button class="sw ${s.vib && vib.ok ? 'on' : ''}" data-act="vib" ${vib.ok ? '' : 'disabled'}><i></i></button></div></div><div class="card set"><div class="ln"><span>画质<small>自动模式会按手机性能调节</small></span></div><div class="seg">${[[-1, '自动'], [2, '高'], [1, '中'], [0, '省电']].map(([q, n]) => `<button data-act="q:${q}" class="${s.q === q ? 'on' : ''}">${n}</button>`).join('')}</div></div>${this.from === 'pause' ? '' : `<div class="card set" id="wipe">${btn('alt sm', 'wipe', '清除存档')}</div>`}</div>`;
+  }
+  v_pause() { const g = this.g; return `<div class="veil"></div><div class="panel"><h2>暂停<small>PAUSED</small></h2><p class="sub">${g.level?.endless ? '无尽模式' : `${code(g.level!.stage)} ${ZONES[g.level!.zone - 1].name}`}</p>${btn('go slim', 'resume', '<strong>继续战斗</strong>')}${btn('alt slim', 'retry', '<strong>重新开始</strong>')}${btn('alt slim', 'settings', '<strong>设置</strong>')}${btn('alt slim', 'quit', '<strong>返回基地</strong>')}</div>`; }
+
+  // ---------------------------------------------------------------- 结算
+  private res!: { coin: number; star: number; rec: boolean };
+  over(win: boolean) {
+    const s = this.g.sim, lv = this.g.level!, st = win ? 1 + +(s.men >= s.maxMen * 0.35) + +(s.men >= s.maxMen * 0.6) : 0; let coin = Math.round(s.kills * 0.12); let rec = false; save.total.kills += s.kills; save.total.runs++; save.seen = true;
+    if (lv.endless) { coin = Math.round(s.kills * 0.2 + s.bosses * 220); rec = !save.best || s.score > save.best.score; const b = save.best; save.best = { score: Math.max(b?.score ?? 0, s.score), kills: Math.max(b?.kills ?? 0, s.kills), bosses: Math.max(b?.bosses ?? 0, s.bosses), time: Math.max(b?.time ?? 0, s.time) }; }
+    else if (win) { const first = !save.stars[lv.stage]; coin += Math.round(reward(lv.stage) * (first ? 1 : 0.45) * (0.8 + st * 0.1)); save.stars[lv.stage] = Math.max(save.stars[lv.stage] ?? 0, st); if (save.stage === lv.stage) { save.stage = Math.min(STAGES, lv.stage + 1); } this.sel = Math.min(STAGES, lv.stage + 1); this.zone = zoneOf(this.sel); }
+    save.coins += coin; persist(); this.res = { coin, star: st, rec }; void audio.music(''); if (win) { audio.play('reward'); haptic('win'); } setTimeout(() => { if (this.g.mode === 'over') this.show(lv.endless ? 'endlessover' : win ? 'win' : 'lose'); }, win ? 250 : 100);
+  }
+  private stat(a: [string, string][]) { return `<dl class="stat">${a.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`; }
+  v_win() { const s = this.g.sim, lv = this.g.level!, last = lv.stage >= STAGES; return `<div class="veil"></div><div class="panel win"><h2>防线突破<small>SECTOR CLEARED</small></h2><p class="sub">${code(lv.stage)} ${ZONES[lv.zone - 1].name}</p><div class="big3">${stars(this.res.star)}</div>${this.stat([['击毁', fmt(s.kills)], ['幸存兵力', `${s.men}`], ['最高连杀', fmt(s.bestCombo)], ['用时', clock(s.time)]])}<div class="gain">${I.coin}<b>+${fmt(this.res.coin)}</b></div>${last ? btn('go slim', 'endless', '<strong>挑战无尽</strong>') : btn('go slim', 'go:' + (lv.stage + 1), `<em>${code(lv.stage + 1)}</em><strong>下一关</strong>`)}<div class="row2">${btn('alt slim', 'armory', '<strong>强化</strong>')}${btn('alt slim', 'title', '<strong>基地</strong>')}</div></div>`; }
+  v_lose() { const s = this.g.sim, lv = this.g.level!, tips = ['闸门可以用子弹充能，站到想要的那一侧持续射击，数字会涨。', '红色闸门打到正数就能逆转成增援。', '首领出招前地面会亮红区，先躲开再输出。', '打爆橙色炸药桶，可以连锁清掉半条路。', '能量攒满别留着，虫潮贴脸时放技能最划算。']; return `<div class="veil red"></div><div class="panel lose"><h2>军团溃散<small>LEGION LOST</small></h2><p class="sub">${code(lv.stage)} 推进 ${Math.round(s.progress * 100)}%</p><div class="bar wide"><i style="width:${s.progress * 100}%"></i></div>${this.stat([['击毁', fmt(s.kills)], ['兵力峰值', `${s.maxMen}`], ['最高连杀', fmt(s.bestCombo)], ['用时', clock(s.time)]])}<div class="gain">${I.coin}<b>+${fmt(this.res.coin)}</b></div><p class="tip">${tips[save.total.runs % tips.length]}</p>${btn('go slim', 'retry', '<strong>再次出击</strong>')}<div class="row2">${btn('alt slim', 'armory', '<strong>强化</strong>')}${btn('alt slim', 'title', '<strong>基地</strong>')}</div></div>`; }
+  v_endlessover() { const s = this.g.sim; return `<div class="veil"></div><div class="panel"><h2>无尽远征<small>ENDLESS RUN</small></h2><p class="sub">${this.res.rec ? '<b class="rec">刷新个人纪录</b>' : `个人最佳 ${fmt(save.best!.score)}`}</p><div class="score">${fmt(s.score)}</div>${this.stat([['击毁', fmt(s.kills)], ['击破首领', `${s.bosses}`], ['兵力峰值', `${s.maxMen}`], ['坚持', clock(s.time)]])}<div class="gain">${I.coin}<b>+${fmt(this.res.coin)}</b></div>${btn('go slim', 'endless', '<strong>再来一次</strong>')}<div class="row2">${btn('alt slim', 'armory', '<strong>强化</strong>')}${btn('alt slim', 'title', '<strong>基地</strong>')}</div></div>`; }
+
+  // ---------------------------------------------------------------- 战斗 HUD（全部放在天空区域和屏幕边缘，不遮挡路面）
+  private hudInit() {
+    const lv = this.g.level!, sk = SKILLS[save.skill], marks = lv.endless ? '' : lv.events.filter(e => e.t === 'gate').map(e => `<i style="left:${e.d / lv.length * 100}%"></i>`).join(''); this.last = {}; this.lastCombo = 0; this.skillReady = false; this.menShown = this.g.sim.men;
+    $('#hud').innerHTML = `<button class="ib pz" data-act="pause">${I.pause}</button><div class="prog"><b>${lv.endless ? '无尽' : code(lv.stage)}</b><div class="track"><u id="pg"></u>${marks}<em>${I.skull}</em></div></div><div class="kills">${I.skull}<b id="kl">0</b></div>
+      <div class="bossbar" id="bb" hidden><img id="bi" alt=""><div><b id="bn"></b><div class="hp"><u id="bh2"></u><i id="bh"></i></div></div></div>
+      <div class="weap" id="wp"></div><div class="combo" id="cb"></div><div class="toast" id="ts"></div><div class="hpb" id="mn"><div class="hn">${I.squad}<b></b><em id="md"></em><small id="mx"></small></div><div class="hb"><u id="mu"></u><i id="mi"></i></div></div><div class="edge" id="ed"></div>
+      <button class="skill" id="sk" style="--c:${sk.css}"><svg viewBox="0 0 100 100"><path class="bg" d="M50 4l40 23v46L50 96 10 73V27z"/><path class="fg" id="sf" pathLength="100" d="M50 4l40 23v46L50 96 10 73V27z"/></svg><i>${I[save.skill]}</i><small>${sk.name}</small></button>${save.seen ? '' : `<div class="guide" id="gd">${I.hand}<b>左右拖动 带队走位</b><small>亮哪边就进哪扇门，红门是减益</small></div>`}`;
+  }
+  tick(s: Sim) {
+    const w = s.weapon; this.set('k', '#kl', fmt(s.kills)); this.set('w', '#wp', `<b style="color:${w.css}">${w.name}</b><span>${'<i class="on"></i>'.repeat(s.tier)}${'<i></i>'.repeat(5 - s.tier)}</span>`, true);
+    const pg = $('#pg'); if (pg) pg.style.width = (s.progress * 100).toFixed(1) + '%'; const m = $('#mn'); if (m) { if (this.menShown !== s.men) { m.classList.remove('up', 'dn'); void m.offsetWidth; m.classList.add(s.men > this.menShown ? 'up' : 'dn'); this.menShown = s.men; } if (this.last.m !== String(s.men)) this.menBar(s, m); this.set('m', '#mn b', String(s.men)); }
+    if (s.combo >= 20 && s.combo !== this.lastCombo) { const c = $('#cb'); c.innerHTML = `<b>${s.combo}</b><small>连杀</small>`; if (s.combo - this.lastCombo > 5 || s.combo % 10 === 0) { c.classList.remove('pop'); void c.offsetWidth; c.classList.add('pop'); } c.classList.add('on'); this.lastCombo = s.combo; } else if (s.combo < 20 && this.lastCombo) { this.lastCombo = 0; $('#cb').classList.remove('on'); }
+    const act = s.skillT > 0, d = SKILLS[s.meta.skill].dur, v = act ? s.skillT / d * 100 : s.energy; const sf = $('#sf'); if (sf) sf.setAttribute('stroke-dasharray', `${v.toFixed(1)} 100`); const rd = !act && s.energy >= 100; if (rd !== this.skillReady) { this.skillReady = rd; $('#sk').classList.toggle('rd', rd); if (rd) { audio.play('confirm', 0.6); haptic('good'); } } $('#sk')?.classList.toggle('act', act);
+    const b = s.boss, bb = $('#bb'); if (b && bb) { $('#bh').style.width = Math.max(0, b.foe.hp / b.foe.max * 100) + '%'; $('#bh2').style.width = Math.max(0, b.shown / b.foe.max * 100) + '%'; } else if (bb && !bb.hidden) bb.hidden = true;
+    $('#ed')?.classList.toggle('warn', s.warn > 0); if (s.warn > 0) this.set('wn', '#ts', '虫潮来袭'), this.toastCls('warn'); else if (this.last.wn) { delete this.last.wn; $('#ts').className = 'toast'; }
+    const gd = $('#gd'); if (gd && s.time > 5) { gd.remove(); }
+  }
+  /** 总兵力 = 总血量：大数字 + 血条（满格是本局峰值），掉血有拖影和累计扣除量 */
+  private dl = 0; private dlT = 0;
+  private menBar(s: Sim, m: HTMLElement) {
+    const old = +(this.last.m ?? s.men), d = s.men - old, r = s.maxMen ? s.men / s.maxMen : 0, w = (r * 100).toFixed(1) + '%'; $('#mi').style.width = $('#mu').style.width = w; $('#mx').textContent = `峰值 ${s.maxMen}`; m.dataset.lv = r > 0.6 ? 'hi' : r > 0.3 ? 'md' : 'lo'; $('#ed')?.classList.toggle('low', r <= 0.3 && s.men > 0); if (!d) return;
+    if (Math.sign(d) !== Math.sign(this.dl)) this.dl = 0; this.dl += d; const e = $('#md'); e.textContent = (this.dl > 0 ? '+' : '−') + Math.abs(this.dl); e.className = ''; void e.offsetWidth; e.className = this.dl > 0 ? 'up' : 'dn'; clearTimeout(this.dlT); this.dlT = window.setTimeout(() => { this.dl = 0; e.className = ''; }, 900);
+  }
+  private toastCls(c: string) { const t = $('#ts'); if (!t.classList.contains(c)) t.className = 'toast on ' + c; }
+  toast(s: string, css: string) { const t = $('#ts'); if (!t) return; t.textContent = s; t.style.setProperty('--c', css); t.className = 'toast'; void t.offsetWidth; t.className = 'toast on'; clearTimeout(this.toastT); this.toastT = window.setTimeout(() => { t.className = 'toast'; }, 1100); }
+  boss(ev: string, b: BossState) { if (ev === 'enter') { const go = () => { const e = $('#bb'); if (!e) return; e.hidden = false; ($('#bi') as HTMLImageElement).src = `${B}bs_${b.id}.webp`; $('#bn').textContent = BOSSES[b.id].name; }; if ($('#bb')) go(); else setTimeout(go, 60); } if (ev === 'rage') { this.toast(`${BOSSES[b.id].name} 狂暴`, '#ff5a4d'); $('#bb')?.classList.add('rage'); } if (ev === 'die') { $('#bb')?.classList.remove('rage'); this.toast('首领已击破', '#ffd23a'); } }
+  hurt() { const m = $('#mn'); if (m) { m.classList.remove('dn'); void m.offsetWidth; m.classList.add('dn'); } }
+  skill(id: SkillId, on: boolean) { if (on) this.toast(SKILLS[id].name, SKILLS[id].css); }
+}
+export const reward = (s: number) => 260 + s * 60;

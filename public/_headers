@@ -1,0 +1,7 @@
+# 文件名带哈希的代码和样式可以永久缓存；模型、音效等同名文件每次校验，更新后不会新旧混用
+/assets/index-*
+  Cache-Control: public, max-age=31536000, immutable
+/assets/fflate*
+  Cache-Control: public, max-age=31536000, immutable
+/*
+  X-Content-Type-Options: nosniff

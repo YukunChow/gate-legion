@@ -1,0 +1,9 @@
+{
+  // 纯静态站点：把 dist 发布到 Cloudflare，自定义域名会自动建 DNS 记录和证书
+  "name": "gate-legion",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist" },
+  "routes": [{ "pattern": "gatelegion.earth-ol.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}
