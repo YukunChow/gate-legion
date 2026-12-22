@@ -1,7 +1,7 @@
 // ============ 战局控制：把模拟、画面、声音、震动和界面接到一起 ============
 import { Sim, type Fx, type BossState, type Meta } from './sim'; import { Stage } from './view/stage'; import { audio } from './audio'; import { haptic } from './haptics'; import { save, metaOf } from './store'; import { botX } from './bot'; import { track } from './services';
 import { makeLevel, PLAY_X, BOSSES, ZONES, type Level, type BossId, type SkillId, type WeaponId } from './data';
-export interface Hud { toast(s: string, css: string): void; boss(ev: string, b: BossState): void; tick(s: Sim, dt: number): void; hurt(): void; skill(id: SkillId, on: boolean): void; over(win: boolean): void; loading(on: boolean): void }
+export interface Hud { toast(s: string, css: string): void; boss(ev: string, b: BossState): void; tick(s: Sim, dt: number): void; hurt(): void; skill(id: SkillId, on: boolean): void; over(win: boolean): void; /** 初次遇到某种怪 */ meet(k: number): void; loading(on: boolean): void }
 const endlessLevel = (): Level => ({ stage: 6, zone: 1, name: '无尽', length: 420, events: [], boss: 'siege', endless: true, seed: (Date.now() / 1000) | 0 });
 export class Game {
   sim: Sim; mode: 'menu' | 'play' | 'pause' | 'over' = 'menu'; bot = false; private lt = 0; private acc = 0; private fr = 0; private auto = true; private settle = 0; private zoneBusy = false; private warping = false; ms = 0; level: Level | null = null; frozen = false;
@@ -12,6 +12,7 @@ export class Game {
       hit: (x, y, z, w, b) => { if (!quiet()) st.hit(x, y, z, w, b); }, kill: (f, vx, vy) => { if (!quiet()) st.kill(f, vx, vy); }, boom: (x, y, r, k) => { if (!quiet()) st.boom(x, y, r, k); }, arc: (...a) => { if (!quiet()) st.arc(...a); }, dmg: (...a) => { if (!quiet()) st.dmg(...a); },
       men: (n, x, y) => { if (!quiet()) st.men(n, x, y); }, lost: (x, y, n) => { if (!quiet()) { st.lost(x, y, n); g.hud.hurt(); } }, toast: (s, c) => { if (!quiet()) g.hud.toast(s, c); }, gate: (q, s, ok) => { if (!quiet()) st.gate(q, s, ok); }, podOpen: p => { if (!quiet()) st.podOpen(p); }, muzzle: (...a) => { if (!quiet()) st.muzzle(...a); },
       boss: (ev, b) => { if (!quiet() || ev === 'enter') st.bossFx(ev, b); g.hud.boss(ev, b); if (ev === 'enter') void audio.music('boss'); if (ev === 'die') { void audio.music(g.level?.endless ? 'battle' : ''); if (g.level?.endless && !g.level.limit) void g.advanceZone(); } }, skill: (id, on) => { st.skillFx(id, on); g.hud.skill(id, on); if (on && !quiet()) audio.play(id === 'aegis' ? 'shield' : id === 'strike' ? 'thrust' : 'weapon'); }, gateHit: (...a) => { if (!quiet()) st.gateHit(...a); },
+      mon: (ev, f) => { if (quiet()) return; if (ev === 'meet') g.hud.meet(f.k); else st.mon(ev, f); },
     };
     this.sim = new Sim(fx);
   }

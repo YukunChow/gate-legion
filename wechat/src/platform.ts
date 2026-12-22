@@ -44,7 +44,7 @@ export const plat: typeof Web = {
 export function loadFont() { const f = wx.loadFont('font/num.ttf'); if (f) numFont = `"${f}"`; return !!f; }
 
 // ---- 界面图片随主包，开机先读封面和标题，其余随后
-const pics: Record<string, HTMLImageElement> = {}, UI_PNG = ['logo', 'bs_siege', 'bs_executioner', 'bs_overseer', 'bs_warlord', 'ic_rifle', 'ic_scatter', 'ic_rail', 'ic_grenade', 'ic_arc'];
+const pics: Record<string, HTMLImageElement> = {}, UI_PNG = ['logo', 'bs_siege', 'bs_executioner', 'bs_overseer', 'bs_warlord', 'ic_rifle', 'ic_scatter', 'ic_rail', 'ic_grenade', 'ic_arc', ...['bomber', 'drone', 'brute', 'shield', 'mortar', 'brood', 'ram', 'eye', 'gold'].map(n => 'foe_' + n)];
 export const pic = (n: string): HTMLImageElement | undefined => pics[n];
 export const loadPics = (names: string[]) => Promise.all(names.map(n => new Promise<void>((ok, no) => { const i = wx.createImage() as unknown as HTMLImageElement; i.onload = () => { pics[n] = i; ok(); }; i.onerror = () => no(new Error('界面图片读取失败：' + n)); i.src = `ui/${n}.${UI_PNG.includes(n) ? 'png' : 'jpg'}`; })));
 export const REST = [...UI_PNG.slice(1), 'zone1', 'zone2', 'zone3'];
