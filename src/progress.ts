@@ -1,5 +1,5 @@
 // ============ 局外进度：编号、奖励、战功、购买、结算。网页和微信的界面共用 ============
-import { save, persist, rollDay } from './store'; import { track } from './services'; import { TALENTS, talentCost, skillCost, SKILL_MAX, SKILL_UP, WEAPON_PRICE, STAGES, FOES, CRAWLER, ANT, BOSS, type Level, type WeaponId, type SkillId } from './data'; import type { Sim } from './sim';
+import { save, persist, rollDay, STA_MAX, STA_MS } from './store'; import { track, ads } from './services'; import { TALENTS, talentCost, skillCost, SKILL_MAX, SKILL_UP, WEAPON_PRICE, STAGES, FOES, CRAWLER, ANT, BOSS, type Level, type WeaponId, type SkillId } from './data'; import type { Sim } from './sim';
 export const fmt = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e5 ? (n / 1e3).toFixed(0) + 'K' : String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ','), /** 得分要比高低，写全位数 */ pts = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ','), short = (n: number) => n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : fmt(n), clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 export const zoneOf = (s: number) => Math.min(3, Math.floor((s - 1) / 5) + 1), code = (s: number) => `${zoneOf(s)}-${(s - 1) % 5 + 1}`, reward = (s: number) => 260 + s * 60;
 export const cleared = () => Object.keys(save.stars).length, starSum = () => Object.values(save.stars).reduce((a, b) => a + b, 0);
@@ -20,7 +20,22 @@ export const DAILY: Merit[] = [
 export const isClaimed = (m: Merit) => (DAILY.includes(m) ? save.day.got : save.claimed).includes(m.id);
 /** 能领的、没做完的、领过的 */
 export const sorted = (a: Merit[]) => { const w = (m: Merit) => isClaimed(m) ? 2 : m.cur() >= m.goal ? 0 : 1; return [...a].sort((x, y) => w(x) - w(y)); };
-export const DOUBLE_MAX = 5;
+
+// ---- 体力：每开一局用 1 点，闯关和无尽都一样。规则见 store.ts 的 STA_MAX / STA_MS
+/** 剩几点。到点了会顺便回满；手机时间被往回调过时，最多只等一轮 */
+export function stamina() { const s = save.sta, now = Date.now(); if (s.n < STA_MAX && now >= s.t) refill(); else if (s.t - now > STA_MS) s.t = now + STA_MS; return s.n; }
+export function refill() { save.sta = { n: STA_MAX, t: 0 }; persist(); }
+/** 开局成功后扣 1 点 */
+export function spend() { const n = stamina(), s = save.sta; if (n >= STA_MAX) s.t = Date.now() + STA_MS; s.n = Math.max(0, n - 1); persist(); }
+/** 还要多久回满 */
+export const staTime = () => { const m = Math.max(1, Math.ceil((save.sta.t - Date.now()) / 6e4)), h = Math.floor(m / 60); return h ? `${h} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${m} 分钟`; };
+/** 体力说明，两个版本的弹窗共用；ok 为空就是没有可点的。用完时看广告回满，没接广告就直接回满 */
+export function staInfo() { const n = stamina(), rule = '每次出击或挑战无尽用 1 点体力。'; return n >= STA_MAX ? { title: '体力已满', text: `${rule}\n用掉第一点后开始计时，${STA_MS / 36e5} 小时后一次回满。`, ok: '' } : n ? { title: `体力 ${n} / ${STA_MAX}`, text: `${rule}\n${staTime()}后回满。`, ok: '' } : { title: '体力用完了', text: `${staTime()}后自动回满。\n${ads.on ? '看一条广告可以立刻回满。' : '也可以现在直接回满。'}`, ok: ads.on ? '看广告回满' : '立刻回满' }; }
+/** 体力条右边的小字 */
+export const staNote = () => stamina() >= STA_MAX ? '已满' : save.sta.n ? `${staTime()}后回满` : staInfo().ok;
+/** 每局最多复活几次，每次都要看一条广告（没接广告时直接给） */
+export const reviveMax = (lv: Level) => lv.endless ? 2 : 1;
+
 export const TIPS = ['闸门可以用子弹充能，站到想要的那一侧持续射击，数字会涨。', '红色闸门打到正数就能逆转成增援。', '首领出招前地面会亮红区，先躲开再输出。', '打爆橙色炸药桶，可以连锁清掉半条路。', '能量攒满别留着，虫潮贴脸时放技能最划算。', '兵力就是火力：人越多，弹幕越密，伤害也越高。', '技能可以在军械库升级，升到 Lv.4 会多出新效果。', '捡到任何武器都会升一级，Lv.3 和 Lv.5 各解锁一个特效。', '盾卫只挡正面的子弹，榴弹爆炸和电弧能绕过去，磁轨直接穿透。', '督战之眼一倒，被红线连着的怪会全部瘫痪。', '冲角兽冲锋时会把自己的小怪一起撞飞，让开就好。'];
 /** 需要弹介绍的怪：开局就满地跑的不用 */
 export const intro = (k: number) => k !== CRAWLER && k !== ANT && k !== BOSS && !save.met.includes(FOES[k].id);

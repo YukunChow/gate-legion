@@ -1,5 +1,5 @@
 // ============ 界面：标题 / 关卡 / 军械库 / 战功 / 战斗 HUD / 结算 ============
-import { I } from './icons'; import { audio } from './audio'; import { haptic, vib } from './haptics'; import { save, persist, wipe, rollDay } from './store'; import { ads } from './services'; import { fmt, pts, short, skillNext, upSkill, clock, zoneOf, code, reward, cleared, starSum, MERITS, DAILY, DOUBLE_MAX, TIPS, canUpgrade, canClaim, isClaimed, sorted, type Merit, upgrade, buy, claim, settle, intro, markMet, type Result } from './progress'; import { Game, type Hud } from './game';
+import { I } from './icons'; import { audio } from './audio'; import { haptic, vib } from './haptics'; import { save, persist, wipe, rollDay, STA_MAX } from './store'; import { ads } from './services'; import { fmt, pts, short, skillNext, upSkill, clock, zoneOf, code, reward, cleared, starSum, MERITS, DAILY, TIPS, stamina, spend, refill, staNote, staInfo, reviveMax, canUpgrade, canClaim, isClaimed, sorted, type Merit, upgrade, buy, claim, settle, intro, markMet, type Result } from './progress'; import { Game, type Hud } from './game';
 import { WEAPONS, WEAPON_IDS, WEAPON_PRICE, SKILLS, SKILL_IDS, SKILL_MAX, SKILL_PERK, SKILL_UP, skillCost, TALENTS, talentCost, ZONES, STAGES, BOSSES, VERSION, bossOf, threatOf, newFoes, FOES, type SkillId, type WeaponId } from './data'; import { reviveMen, type Sim, type BossState } from './sim';
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector(s) as T, B = import.meta.env.BASE_URL + 'assets/ui/';
 const stars = (n: number) => `<span class="stars">${[0, 1, 2].map(i => `<i class="${i < n ? 'on' : ''}">${I.star}</i>`).join('')}</span>`;
@@ -12,7 +12,8 @@ export class UI implements Hud {
     // 技能键用 pointerdown：另一只手指正在拖动时，手机不会派发 click
     root.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).closest('#sk')) { audio.unlock(); this.g.skill(); } });
     root.addEventListener('input', e => { const i = e.target as HTMLInputElement; if (i.dataset.vol) { save.set[i.dataset.vol as 'sfx'] = Number(i.value) / 100; i.style.setProperty('--v', i.value + '%'); audio.vol(save.set.sfx, save.set.music); persist(); } });
-    this.sel = Math.min(STAGES, save.stage); this.zone = zoneOf(this.sel);
+    this.sel = Math.min(STAGES, save.stage); this.zone = zoneOf(this.sel); this.pop.id = 'pop'; this.pop.hidden = true; root.append(this.pop);
+    setInterval(() => { const e = $('#screen .sta'); if (!e) return; const h = this.sta(); if (h !== this.staH) e.outerHTML = this.staH = h; }, 1000);
   }
   // ---------------------------------------------------------------- 路由
   private set(k: string, sel: string, v: string, html = false) { if (this.last[k] === v) return; this.last[k] = v; const e = $(sel); if (e) { if (html) e.innerHTML = v; else e.textContent = v; } }
@@ -22,14 +23,13 @@ export class UI implements Hud {
   private act(a: string, v = '') {
     const g = this.g;
     switch (a) {
-      case 'title': { const over = g.mode === 'over'; if (over) g.mode = 'menu'; this.show(a); if (over) ads.inter(); break; }
-      case 'map': case 'armory': case 'merit': if (g.mode === 'over') g.mode = 'menu'; this.show(a); break;
+      case 'title': case 'map': case 'armory': case 'merit': if (g.mode === 'over') g.mode = 'menu'; this.show(a); break;
       case 'settings': this.from = this.scr === 'pause' ? 'pause' : 'title'; this.show('settings'); break; case 'setback': this.show(this.from); break;
       case 'zone': this.zone = +v; this.sel = Math.max((this.zone - 1) * 5 + 1, Math.min(this.zone * 5, save.stage)); this.show('map'); break; case 'stage': this.sel = +v; this.show('map'); break; case 'tab': this.tab = v as 'talent'; this.show('armory'); break;
       case 'go': void this.run(v ? +v : this.sel); break; case 'endless': void this.run('endless'); break;
       case 'resume': this.show(''); g.pause(false); break; case 'retry': void this.run(g.level?.endless ? 'endless' : g.level?.stage ?? 1); break; case 'quit': g.mode = 'menu'; audio.duck(false); this.show('title'); break;
-      case 'revive': void ads.play('revive').then(ok => { if (!ok) return; this.revived = true; g.revive(); this.enter(); }); break; case 'settle': this.finish(false); break;
-      case 'double': if (this.canDouble) void ads.play('double').then(ok => { if (!ok || this.doubled) return; this.doubled = true; save.day.dbl++; save.coins += this.res.coin; persist(); this.res = { ...this.res, coin: this.res.coin * 2 }; audio.play('reward'); haptic('good'); this.show(this.scr); }); break;
+      case 'revive': void ads.play('revive').then(ok => { if (!ok) return; this.revived++; g.revive(); this.enter(); }); break; case 'settle': this.finish(false); break;
+      case 'sta': void this.staAsk().then(ok => { if (ok) this.show(this.scr); }); break; case 'popok': case 'popno': { const f = this.popDone; this.popDone = null; this.pop.hidden = true; f?.(a === 'popok'); break; }
       case 'pause': if (g.mode === 'play') { g.pause(true); this.show('pause'); } break;
       case 'up': if (upgrade(v)) { audio.play('reward'); haptic('good'); this.show('armory'); } break; case 'buy': if (buy(v as WeaponId)) { audio.play('weapon'); haptic('good'); this.show('armory'); } break;
       case 'equip': save.weapon = v as WeaponId; persist(); audio.play('weapon', 0.7); this.show('armory'); break; case 'pick': save.skill = v as SkillId; persist(); this.show('armory'); break;
@@ -39,7 +39,15 @@ export class UI implements Hud {
       case 'wipe': if (v === '1') { wipe(); this.sel = this.zone = 1; this.show('title'); } else $('#wipe').innerHTML = btn('red sm', 'wipe:1', '确认清除全部进度'); break;
     }
   }
-  private async run(s: number | 'endless') { audio.duck(false); if (s !== 'endless') { this.sel = s; this.zone = zoneOf(s); } this.revived = this.doubled = false; await this.g.start(s); this.enter(); }
+  /** 开一局：没体力先问要不要回满，真正开打了才扣 */
+  private async run(s: number | 'endless') { if (stamina() < 1 && !await this.staAsk()) return; audio.duck(false); if (s !== 'endless') { this.sel = s; this.zone = zoneOf(s); } this.revived = 0; await this.g.start(s); spend(); this.enter(); }
+  // ---------------------------------------------------------------- 弹窗和体力
+  private pop = document.createElement('div'); private popDone: ((v: boolean) => void) | null = null; private staH = '';
+  private ask(d: { title: string; text: string; ok: string; no?: string; ic?: string }) { this.popDone?.(false); this.pop.innerHTML = `<div class="veil"></div><div class="panel"><h2>${d.title}</h2><p class="txt">${d.text.replace(/\n/g, '<br>')}</p>${btn('go slim', 'popok', `${d.ic ?? ''}<strong>${d.ok}</strong>`)}${d.no ? btn('alt slim', 'popno', `<strong>${d.no}</strong>`) : ''}</div>`; this.pop.hidden = false; return new Promise<boolean>(r => { this.popDone = r; }); }
+  /** 体力弹窗。回满了返回 true */
+  private async staAsk() { const d = staInfo(); if (!d.ok) { await this.ask({ ...d, ok: '知道了' }); return false; } if (!await this.ask({ ...d, no: '再等等', ic: ads.on ? I.play : '' })) return false; if (stamina() < 1) { if (!await ads.play('stamina')) return false; refill(); } audio.play('reward'); haptic('good'); return true; }
+  /** 体力条，放在开始按钮上面 */
+  private sta() { const n = stamina(); return `<button class="sta${n ? '' : ' out'}" data-act="sta">${I.bolt}<b>体力</b><span class="pips">${Array.from({ length: STA_MAX }, (_, i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</span><small>${staNote()}</small></button>`; }
   enter() { this.show(''); this.hudInit(); }
   loading(on: boolean) { this.root.classList.toggle('loading', on); }
 
@@ -48,7 +56,7 @@ export class UI implements Hud {
   v_title() {
     const s = Math.min(STAGES, save.stage), z = ZONES[zoneOf(s) - 1], can = canUpgrade(), got = canClaim();
     return `<div class="cover"><img src="${B}cover.webp" alt=""></div><div class="shade"></div>${this.top()}<img class="logo" src="${B}logo.webp" alt="Gate Legion"><p class="tag"><i></i>穿过闸门 · 集结军团 · 碾碎虫潮<i></i></p>
-    <div class="dock">${btn('go', 'go:' + s, `<em>${code(s)}</em><strong>出 击</strong><small>${z.name}</small>`)}
+    <div class="dock">${this.staH = this.sta()}${btn('go', 'go:' + s, `<em>${code(s)}</em><strong>出 击</strong><small>${z.name}</small>`)}
       ${btn('go inf', 'endless', `<em>${I.inf}</em><strong>无 尽</strong><small>${cleared() < 1 ? '通关 1-1 开启' : save.best ? `最高<b>${pts(save.best.score)}</b>` : '看你能撑多久'}</small>`, cleared() < 1)}
       <div class="row">${btn('alt' + (can ? ' dot' : ''), 'armory', `${I.atk}<strong>军械库</strong><small>${can ? '可强化' : '武器 · 天赋'}</small>`)}${btn('alt', 'map', `${I.map}<strong>战区</strong><small>${starSum()} / 45 星</small>`)}${btn('alt' + (got ? ' dot' : ''), 'merit', `${I.trophy}<strong>战功</strong><small>${save.claimed.length} / ${MERITS.length}</small>`)}</div></div>`;
   }
@@ -58,7 +66,7 @@ export class UI implements Hud {
     <div class="vista"><img src="${B}zone${this.zone}.webp" alt=""><div><h3>${z.name}</h3><p>${z.desc}</p></div></div>
     <div class="path">${[0, 1, 2, 3, 4].map(i => { const n = first + i, lk = n > save.stage; return `<button data-act="stage:${n}" class="node ${n === s ? 'on' : ''} ${lk ? 'lk' : ''} ${save.stars[n] ? 'ok' : ''}"><b>${lk ? I.lock : code(n)}</b>${stars(save.stars[n] ?? 0)}</button>`; }).join('')}</div>
     <div class="card brief"><img src="${B}bs_${b.id}.webp" alt=""><div><small>目标首领</small><h3>${b.name}</h3><p>${b.title}</p><dl><dt>主要敌情</dt><dd class="thr">${threatOf(s)}</dd><dt>通关奖励</dt><dd>${I.coin}${fmt(reward(s))}</dd><dt>出战武器</dt><dd style="color:${WEAPONS[save.weapon].css}">${WEAPONS[save.weapon].name}</dd><dt>战术技能</dt><dd style="color:${SKILLS[save.skill].css}">${SKILLS[save.skill].name}</dd></dl></div>${newFoes(s).length ? `<div class="nf">${newFoes(s).map(k => `<div><img src="${B}foe_${FOES[k].id}.webp" alt=""><p><small>新敌人</small><b>${FOES[k].name}</b></p></div>`).join('')}</div>` : ''}</div>
-    <div class="foot">${btn('alt slim', 'armory', `${I.atk}<strong>整备</strong>`)}${btn('go slim', 'go:' + s, locked ? '<strong>未解锁</strong>' : `<em>${code(s)}</em><strong>出 击</strong>`, locked)}</div>`;
+    <div class="foot">${this.staH = this.sta()}${btn('alt slim', 'armory', `${I.atk}<strong>整备</strong>`)}${btn('go slim', 'go:' + s, locked ? '<strong>未解锁</strong>' : `<em>${code(s)}</em><strong>出 击</strong>`, locked)}</div>`;
   }
   v_armory() {
     const T = [['talent', '强化', 'UPGRADE'], ['weapon', '武器', 'WEAPONS'], ['skill', '技能', 'TACTICS']]; let body = '';
@@ -73,15 +81,14 @@ export class UI implements Hud {
     const s = save.set, r = (k: 'sfx' | 'music', n: string) => `<label class="sl"><span>${n}</span><input type="range" min="0" max="100" data-vol="${k}" value="${s[k] * 100}" style="--v:${s[k] * 100}%"></label>`;
     return `${this.top('设置', 'SETTINGS', 'setback')}<div class="list"><div class="card set">${r('sfx', '音效')}${r('music', '音乐')}</div><div class="card set"><div class="ln"><span>手机震动<small>${vib.ios ? 'iPhone 只有轻触反馈，需 iOS 17.4 以上' : vib.ok ? '击杀、爆炸、受击时反馈' : '当前浏览器没有开放震动接口'}</small></span><button class="sw ${s.vib && vib.ok ? 'on' : ''}" data-act="vib" ${vib.ok ? '' : 'disabled'}><i></i></button></div></div><div class="card set"><div class="ln"><span>画质<small>自动模式会按手机性能调节</small></span></div><div class="seg">${[[-1, '自动'], [2, '高'], [1, '中'], [0, '省电']].map(([q, n]) => `<button data-act="q:${q}" class="${s.q === q ? 'on' : ''}">${n}</button>`).join('')}</div></div>${this.from === 'pause' ? '' : `<div class="card set" id="wipe">${btn('alt sm', 'wipe', '清除存档')}</div>`}<p class="note">Gate Legion ${VERSION}</p></div>`;
   }
-  v_pause() { const g = this.g; return `<div class="veil"></div><div class="panel"><h2>暂停<small>PAUSED</small></h2><p class="sub">${g.level?.endless ? '无尽模式' : `${code(g.level!.stage)} ${ZONES[g.level!.zone - 1].name}`}</p>${btn('go slim', 'resume', '<strong>继续战斗</strong>')}${btn('alt slim', 'retry', '<strong>重新开始</strong>')}${btn('alt slim', 'settings', '<strong>设置</strong>')}${btn('alt slim', 'quit', '<strong>返回基地</strong>')}</div>`; }
+  v_pause() { const g = this.g; return `<div class="veil"></div><div class="panel"><h2>暂停<small>PAUSED</small></h2><p class="sub">${g.level?.endless ? '无尽模式' : `${code(g.level!.stage)} ${ZONES[g.level!.zone - 1].name}`}</p>${btn('go slim', 'resume', '<strong>继续战斗</strong>')}${btn('alt slim', 'retry', '<strong>重新开始</strong><small>体力 −1</small>')}${btn('alt slim', 'settings', '<strong>设置</strong>')}${btn('alt slim', 'quit', '<strong>返回基地</strong>')}</div>`; }
 
   // ---------------------------------------------------------------- 结算
-  private res!: Result; private revived = false; private doubled = false;
-  private get canDouble() { return ads.ready && !this.doubled && save.day.dbl < DOUBLE_MAX; }
-  private gain() { return `<div class="gain">${I.coin}<b>+${fmt(this.res.coin)}</b>${this.canDouble ? btn('buy', 'double', `${I.play}翻倍`) : ''}</div>`; }
-  /** 有广告可播时，战败先给一次复活机会 */
-  over(win: boolean) { if (!win && !this.revived && ads.ready) setTimeout(() => { if (this.g.mode === 'over') this.show('revive'); }, 100); else this.finish(win); }
-  v_revive() { const s = this.g.sim, lv = this.g.level!; return `<div class="veil red"></div><div class="panel lose"><h2>军团溃散<small>LEGION LOST</small></h2><p class="sub">${lv.endless ? `无尽模式 ${pts(s.score)} 分` : `${code(lv.stage)} 推进 ${Math.round(s.progress * 100)}%`}</p><div class="rv">${I.squad}<b>+${reviveMen(s.maxMen)}</b><span>召集援军再战<small>附带 3 秒无敌，每局 1 次</small></span></div>${btn('go slim', 'revive', `${I.play}<strong>看广告复活</strong>`)}${btn('alt slim', 'settle', '<strong>直接结算</strong>')}</div>`; }
+  private res!: Result; /** 本局复活过几次 */ private revived = 0;
+  private gain() { return `<div class="gain">${I.coin}<b>+${fmt(this.res.coin)}</b><span class="${stamina() ? '' : 'out'}">${I.bolt}<small>体力</small>${stamina()} / ${STA_MAX}</span></div>`; }
+  /** 次数没用完时，战败先给复活机会；接了广告但手上没有能播的就跳过 */
+  over(win: boolean) { if (!win && ads.ready && this.revived < reviveMax(this.g.level!)) setTimeout(() => { if (this.g.mode === 'over') this.show('revive'); }, 100); else this.finish(win); }
+  v_revive() { const s = this.g.sim, lv = this.g.level!; return `<div class="veil red"></div><div class="panel lose"><h2>军团溃散<small>LEGION LOST</small></h2><p class="sub">${lv.endless ? `无尽模式 ${pts(s.score)} 分` : `${code(lv.stage)} 推进 ${Math.round(s.progress * 100)}%`}</p><div class="rv">${I.squad}<b>+${reviveMen(s.maxMen)}</b><span>召集援军再战<small>附带 3 秒无敌<br>${lv.endless ? `本局还能复活 ${reviveMax(lv) - this.revived} 次` : '每局 1 次'}</small></span></div>${btn('go slim', 'revive', ads.on ? `${I.play}<strong>看广告复活</strong>` : '<strong>立刻复活</strong>')}${btn('alt slim', 'settle', '<strong>直接结算</strong>')}</div>`; }
   private finish(win: boolean) {
     const lv = this.g.level!; this.res = settle(this.g.sim, lv, win); if (win && !lv.endless) { this.sel = Math.min(STAGES, lv.stage + 1); this.zone = zoneOf(this.sel); }
     void audio.music(''); if (win) { audio.play('reward'); haptic('win'); } setTimeout(() => { if (this.g.mode === 'over') this.show(lv.endless ? 'endlessover' : win ? 'win' : 'lose'); }, win ? 250 : 100);

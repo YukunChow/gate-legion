@@ -1,6 +1,6 @@
 // ============ 战局控制：把模拟、画面、声音、震动和界面接到一起 ============
 import { Sim, type Fx, type BossState } from './sim'; import { Stage } from './view/stage'; import { audio } from './audio'; import { haptic } from './haptics'; import { save, metaOf } from './store'; import { botX } from './bot'; import { track } from './services';
-import { makeLevel, PLAY_X, BOSSES, ZONES, type Level, type BossId, type SkillId, type WeaponId } from './data';
+import { makeLevel, PLAY_X, BOSSES, ZONES, type Level, type BossId, type SkillId } from './data';
 export interface Hud { toast(s: string, css: string): void; boss(ev: string, b: BossState): void; tick(s: Sim, dt: number): void; hurt(): void; skill(id: SkillId, on: boolean): void; over(win: boolean): void; /** 初次遇到某种怪 */ meet(k: number): void; loading(on: boolean): void }
 const endlessLevel = (): Level => ({ stage: 6, zone: 1, name: '无尽', length: 420, events: [], boss: 'siege', endless: true, seed: (Date.now() / 1000) | 0 });
 export class Game {
@@ -16,10 +16,9 @@ export class Game {
     };
     this.sim = new Sim(fx);
   }
-  /** energy 是开局技能能量，weapon 是本局试用的武器 */
-  async start(stageNo: number | 'endless', o: { energy?: number; weapon?: WeaponId } = {}) {
-    this.hud.loading(true); this.mode = 'menu'; const meta = { ...metaOf(save), weapon: o.weapon ?? save.weapon }, lv = stageNo === 'endless' ? endlessLevel() : makeLevel(stageNo, meta); this.level = lv;
-    await Promise.all([this.stage.setZone(lv.zone), ...(lv.endless ? (Object.keys(BOSSES) as BossId[]) : [lv.boss]).map(b => this.stage.loadBoss(b))]); this.stage.reset(); this.sim.start(lv, meta); if (o.energy) this.sim.energy = o.energy; this.stage.frame(this.sim, 0.001); this.stage.warm(); this.settle = 45; this.lt = performance.now(); this.mode = 'play'; void audio.music('battle'); this.hud.loading(false); track('start', { mode: lv.endless ? 'endless' : 'stage', stage: lv.stage });
+  async start(stageNo: number | 'endless') {
+    this.hud.loading(true); this.mode = 'menu'; const meta = metaOf(save), lv = stageNo === 'endless' ? endlessLevel() : makeLevel(stageNo, meta); this.level = lv;
+    await Promise.all([this.stage.setZone(lv.zone), ...(lv.endless ? (Object.keys(BOSSES) as BossId[]) : [lv.boss]).map(b => this.stage.loadBoss(b))]); this.stage.reset(); this.sim.start(lv, meta); this.stage.frame(this.sim, 0.001); this.stage.warm(); this.settle = 45; this.lt = performance.now(); this.mode = 'play'; void audio.music('battle'); this.hud.loading(false); track('start', { mode: lv.endless ? 'endless' : 'stage', stage: lv.stage });
   }
   private async advanceZone() { if (this.zoneBusy) return; this.zoneBusy = true; const z = this.sim.bosses % 3 + 1; this.stage.world.preload(z); await new Promise(r => setTimeout(r, 2300)); if (this.level?.endless) { this.stage.flash = 0.8; await this.stage.setZone(z); this.stage.flash = 0.8; this.hud.toast(ZONES[z - 1].name, '#4fd8ff'); } this.zoneBusy = false; }
   /** 截图 / 平衡测试：快进到某个时刻 */
