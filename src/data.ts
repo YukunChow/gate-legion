@@ -52,7 +52,7 @@ export const SKILLS: Record<SkillId, { id: SkillId; name: string; desc: string; 
   overdrive: { id: 'overdrive', name: '军团过载', desc: '全军射速变成三倍，射程变远，子弹贯穿成排目标。', dur: 7, css: '#ff5a8a' },
 };
 /** 版本号，显示在设置页，发版时改 */
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 export const SKILL_IDS = Object.keys(SKILLS) as SkillId[];
 
 // 技能等级：l 从 0 起，界面显示 Lv.(l+1)。升到 Lv.4 多一个看得见的新效果
@@ -115,7 +115,7 @@ export type Ev =
   | { d: number; t: 'barrels'; x: number; n: number }
   | { d: number; t: 'boss'; id: BossId; hp: number };
 export type Form = 'block' | 'wedge' | 'columns' | 'stream' | 'flanks' | 'tide';
-export interface Level { stage: number; zone: number; name: string; length: number; events: Ev[]; boss: BossId; endless: boolean; seed: number; /** 限时（秒），本周战区用 */ limit?: number }
+export interface Level { stage: number; zone: number; name: string; length: number; events: Ev[]; boss: BossId; endless: boolean; seed: number }
 
 export function rng(seed: number) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -208,9 +208,9 @@ export function makeLevel(stage: number, meta: { men: number; atk: number; rate:
 }
 
 /** 无尽模式：每一段独立生成，段末首领 */
-export function endlessSegment(seg: number, startD: number, est: Omit<Est, 'w'>, seed: number, hard = 1): { events: Ev[]; end: number; boss: BossId; est: Omit<Est, 'w'> } {
+export function endlessSegment(seg: number, startD: number, est: Omit<Est, 'w'>, seed: number): { events: Ev[]; end: number; boss: BossId } {
   const r = rng(seed + seg * 977), pick = <T,>(a: T[]) => a[Math.floor(r() * a.length)]; const ev: Ev[] = []; let d = startD + 30;
-  const e: Est = { ...est, w: 1.15 }, diff = (0.42 + seg * 0.85 + seg * seg * 0.2) * hard; const forms: Form[] = ['block', 'wedge', 'columns', 'stream', 'flanks'];
+  const e: Est = { ...est, w: 1.15 }, diff = 0.42 + seg * 0.85 + seg * seg * 0.2; const forms: Form[] = ['block', 'wedge', 'columns', 'stream', 'flanks'];
   const p = () => power(e);
   // 特殊怪一段比一段多：第一段只有盾卫，第二段加炮击和母虫，之后全部登场
   const pool = seg ? seg > 1 ? SPECIAL : [GUARD, MORTAR, BROOD] : [GUARD], sp = (c: number): [number, number][] => [[pick(pool), c]], load = (a: [number, number][]) => a.reduce((t, [q, c]) => t + loadOf(q) * c, 0);
@@ -226,5 +226,5 @@ export function endlessSegment(seg: number, startD: number, est: Omit<Est, 'w'>,
   }
   for (let q = 0; q < 3; q++) { const n = Math.min(210, 130 + seg * 8 + q * 20); const S = sp(1 + (seg > 2 ? 1 : 0)), an = 30 + q * 10, hp = Math.max(seg ? 6 : 4, p() * (4.6 + q * 0.7) * diff / (n + 13 * (q + 1) + load(S) + an * 0.4)); ev.push({ d, t: 'wave', form: 'tide', n, hp, mix: [0.08, 0], brutes: q + 1 + Math.floor(seg / 4), big: q === 0, sp: S }, { d: d + 6, t: 'ants', n: an, hp, x: 0 }); d += 27; } d += 26;
   const boss = pick<BossId>(['siege', 'executioner', 'overseer', 'warlord']); ev.push({ d, t: 'boss', id: boss, hp: p() * (8 + seg * 1.2) });
-  ev.sort((a, b) => a.d - b.d); return { events: ev, end: d, boss, est: e };
+  ev.sort((a, b) => a.d - b.d); return { events: ev, end: d, boss };
 }

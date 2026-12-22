@@ -37,8 +37,6 @@ export function compose(n: number): [number, number, number] {
   return [Math.min(36, rem), heavy, mech];
 }
 
-/** 限时战撑满时间，每名幸存士兵加的分 */
-export const LAST_BONUS = 100;
 /** 复活补员人数 */
 export const reviveMen = (max: number, k = 0.5) => Math.max(BASE_MEN, Math.round(max * k));
 export class Sim {
@@ -61,7 +59,7 @@ export class Sim {
     this.soldiers = []; this.foes = []; this.bullets = []; this.gates = []; this.pods = []; this.barrels = []; this.hazards = []; this.booms = []; this.births = []; this.boss = null; this.ei = 0; this.events = lv.events.slice();
     this.energy = 35; this.skillT = 0; this.kills = this.score = this.combo = this.bestCombo = this.maxMen = this.lostMen = 0; this.comboT = this.loot = this.shotN = 0; this.met.clear(); this.seg = 0; this.bosses = 0; this.segEnd = lv.length;
     this.endT = -1; this.slow = 1; this.slowT = 0; this.hitstop = 0; this.invuln = 0; this.warn = 0; this.pendingClear = 0; this.shieldPulse = 0;
-    if (lv.endless && !lv.limit) { const s = endlessSegment(0, 0, this.est(), lv.seed); this.events = s.events; this.segEnd = s.end; }
+    if (lv.endless) { const s = endlessSegment(0, 0, this.est(), lv.seed); this.events = s.events; this.segEnd = s.end; }
     this.addMen(meta.men, 0, 0, true);
   }
   private est() { return { n: Math.max(BASE_MEN, this.men), atk: this.atk, rate: this.rate, rng: this.rng, shots: 1 + this.shots }; }
@@ -96,7 +94,6 @@ export class Sim {
     // 孵化放到这里统一生成，免得刚出生就被打死母虫的那一下带走
     for (const [x, y, hp, vx] of this.births) { const e = this.spawn(ANT, x, y, hp); e.vx = vx; e.kb = 4 + this.r() * 11; } this.births.length = 0;
     if (this.comboT > 0 && (this.comboT -= dt) <= 0) this.combo = 0;
-    if (live && this.lv.limit && this.time >= this.lv.limit) { this.score += this.men * LAST_BONUS; this.endT = 1.2; this.slow = 0.3; this.slowT = 1; this.fx.haptic('win'); }
     if (this.invuln > 0) this.invuln -= dt; if (this.warn > 0) this.warn -= dt;
     if (this.foes.length > 40 || this.time % 0.5 < dt) this.foes = this.foes.filter(f => !f.dead); else for (let i = this.foes.length - 1; i >= 0; i--) if (this.foes[i].dead) this.foes.splice(i, 1);
     if (this.men <= 0 && live) { this.endT = 1.5; this.slow = 0.35; this.slowT = 1.2; this.fx.sfx('lose'); this.fx.haptic('fail'); }
@@ -400,7 +397,7 @@ export class Sim {
   private hurtArea(test: (s: Soldier) => boolean, x: number, o: number, cap: number) { let n = 0; for (const s of this.soldiers) if (test(s)) n++; if (!n) return; const per = this.men / this.soldiers.length; this.loseMen(Math.max(1, Math.round(Math.min(this.men * cap, n * per * 0.55) * this.fury)), x, o); }
   private bossDown() {
     const b = this.boss!; b.mode = 'dead'; b.anim = 'die'; b.animT = 99; this.hazards = []; this.bosses++; this.slow = 0.28; this.slowT = 1.3; this.fx.boss('die', b); this.fx.sfx('bigboom'); this.fx.haptic('win'); this.fx.shake(1); for (const f of this.foes) if (!f.dead && f.k !== BOSS) this.kill(f, null);
-    if (this.lv.limit) this.pendingClear = 2.2; else if (this.lv.endless) { this.seg++; const s = endlessSegment(this.seg, this.dist, this.est(), this.lv.seed); this.events = s.events; this.ei = 0; this.segEnd = s.end; this.pendingClear = 2.2; } else this.endT = 2.8;
+    if (this.lv.endless) { this.seg++; const s = endlessSegment(this.seg, this.dist, this.est(), this.lv.seed); this.events = s.events; this.ei = 0; this.segEnd = s.end; this.pendingClear = 2.2; } else this.endT = 2.8;
   }
   pendingClear = 0;
   /** 无尽模式首领倒下后继续前进 */

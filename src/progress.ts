@@ -1,6 +1,6 @@
 // ============ 局外进度：编号、奖励、战功、购买、结算。网页和微信的界面共用 ============
 import { save, persist, rollDay } from './store'; import { track } from './services'; import { TALENTS, talentCost, skillCost, SKILL_MAX, SKILL_UP, WEAPON_PRICE, STAGES, FOES, CRAWLER, ANT, BOSS, type Level, type WeaponId, type SkillId } from './data'; import type { Sim } from './sim';
-export const fmt = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e5 ? (n / 1e3).toFixed(0) + 'K' : String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ','), short = (n: number) => n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : fmt(n), clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+export const fmt = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e5 ? (n / 1e3).toFixed(0) + 'K' : String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ','), /** 得分要比高低，写全位数 */ pts = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ','), short = (n: number) => n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : fmt(n), clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 export const zoneOf = (s: number) => Math.min(3, Math.floor((s - 1) / 5) + 1), code = (s: number) => `${zoneOf(s)}-${(s - 1) % 5 + 1}`, reward = (s: number) => 260 + s * 60;
 export const cleared = () => Object.keys(save.stars).length, starSum = () => Object.values(save.stars).reduce((a, b) => a + b, 0);
 
@@ -35,7 +35,7 @@ export function claim(id: string) { const m = [...DAILY, ...MERITS].find(m => m.
 
 export interface Result { coin: number; star: number; rec: boolean }
 /** 累计数据和每日进度，每局结算时记一次 */
-export function count(s: Sim, lv: Level, win: boolean) { rollDay(); save.total.kills += s.kills; save.total.runs++; save.seen = true; const d = save.day; d.kills += s.kills; d.runs++; d.bosses += s.bosses; track('end', { mode: lv.limit ? 'week' : lv.endless ? 'endless' : 'stage', stage: lv.stage, win: +win, sec: Math.round(s.time), men: s.maxMen, kills: s.kills }); }
+export function count(s: Sim, lv: Level, win: boolean) { rollDay(); save.total.kills += s.kills; save.total.runs++; save.seen = true; const d = save.day; d.kills += s.kills; d.runs++; d.bosses += s.bosses; track('end', { mode: lv.endless ? 'endless' : 'stage', stage: lv.stage, win: +win, sec: Math.round(s.time), men: s.maxMen, kills: s.kills }); }
 /** 一局结束：算星级和金币，更新解锁、纪录和累计数据并存档 */
 export function settle(s: Sim, lv: Level, win: boolean): Result {
   const star = win ? 1 + +(s.men >= s.maxMen * 0.35) + +(s.men >= s.maxMen * 0.6) : 0; let coin = Math.round(s.kills * 0.12), rec = false; count(s, lv, win);

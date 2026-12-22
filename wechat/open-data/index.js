@@ -25,12 +25,12 @@ function load() {
   const id = ++seq, V = v; rows = []; off = vel = 0; tip = ''; note = '正在读取榜单'; dirty = true;
   if (V.tab === 'group' && !V.ticket) { note = '还看不到本群排名\n把战书发到群里，再从群里的卡片点进来'; return; }
   const ok = res => { if (id !== seq) return; self(() => {
-    if (id !== seq) return; rows = (res.data || []).map(u => { let d = null; try { d = JSON.parse((u.KVDataList.find(x => x.key === 'week') || {}).value); } catch (e) { /* 没上传过本周成绩 */ } const isMe = !!me && (u.openid || u.openId) === (me.openId || me.openid || ' ') || !!me && u.avatarUrl === me.avatarUrl && (u.nickname || u.nickName) === me.nickName; return d && d.no === V.no ? { name: u.nickname || u.nickName || '微信好友', pic: u.avatarUrl, score: d.wxgame.score, me: isMe } : null; }).filter(Boolean);
+    if (id !== seq) return; rows = (res.data || []).map(u => { let d = null; try { d = JSON.parse((u.KVDataList.find(x => x.key === 'endless') || {}).value); } catch (e) { /* 没上传过本周成绩 */ } const isMe = !!me && (u.openid || u.openId) === (me.openId || me.openid || ' ') || !!me && u.avatarUrl === me.avatarUrl && (u.nickname || u.nickName) === me.nickName; return d && d.no === V.no ? { name: u.nickname || u.nickName || '微信好友', pic: u.avatarUrl, score: d.wxgame.score, me: isMe } : null; }).filter(Boolean);
     const m = rows.find(r => r.me); if (m && V.best > m.score) m.score = V.best; else if (!m && V.best > 0 && me) rows.push({ name: me.nickName, pic: me.avatarUrl, score: V.best, me: true }); // 刚打出的分数上传有延迟，先用本机的
-    rows.sort((a, b) => b.score - a.score); const i = rows.findIndex(r => r.me); note = rows.length ? '' : V.tab === 'group' ? '本群这周还没有人上榜\n打一局，做第一个' : '这周还没有人上榜\n打一局，做第一个';
+    rows.sort((a, b) => b.score - a.score); const i = rows.findIndex(r => r.me); note = rows.length ? '' : V.tab === 'group' ? '本群这周还没有人上榜\n打一局无尽，做第一个' : '这周还没有人上榜\n打一局无尽，做第一个';
     if (i > 0) tip = `再多 ${fmt(rows[i - 1].score - rows[i].score + 1)} 分就能超过 ${clip(rows[i - 1].name, 13, 110)}`; else if (i === 0 && rows.length > 1) tip = `你领先 ${clip(rows[1].name, 13, 110)} ${fmt(rows[0].score - rows[1].score)} 分`; if (i > 3) off = Math.min(maxOff(), (i - 2) * ROW); dirty = true; }); };
   const fail = e => { if (id !== seq) return; note = /auth|deny|denied|scope|permission/i.test(e.errMsg || '') ? '没有开启“朋友信息”权限\n点右上角 ··· → 设置，打开后就能看到好友榜' : '榜单没读出来\n检查网络后重新进入本页'; dirty = true; };
-  if (V.tab === 'group') wx.getGroupCloudStorage({ shareTicket: V.ticket, keyList: ['week'], success: ok, fail }); else wx.getFriendCloudStorage({ keyList: ['week'], success: ok, fail });
+  if (V.tab === 'group') wx.getGroupCloudStorage({ shareTicket: V.ticket, keyList: ['endless'], success: ok, fail }); else wx.getFriendCloudStorage({ keyList: ['endless'], success: ok, fail });
 }
 wx.onMessage(m => { if (m.cmd === 'show') { v = m; load(); } else if (m.cmd === 'hide') { v = null; seq++; drag = null; } });
 wx.onTouchStart(e => { const t = e.changedTouches[0]; if (!v || !t || drag) return; const x = t.clientX, y = t.clientY; if (x < v.x || x > v.x + v.w || y < v.y || y > v.y + v.h) return; drag = { id: t.identifier, y, t: Date.now() }; vel = 0; });
