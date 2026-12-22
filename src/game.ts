@@ -1,6 +1,6 @@
 // ============ 战局控制：把模拟、画面、声音、震动和界面接到一起 ============
-import { Sim, type Fx, type BossState } from './sim'; import { Stage } from './view/stage'; import { audio } from './audio'; import { haptic } from './haptics'; import { save, metaOf } from './store'; import { botX } from './bot';
-import { makeLevel, PLAY_X, BOSSES, ZONES, type Level, type BossId, type SkillId } from './data';
+import { Sim, type Fx, type BossState, type Meta } from './sim'; import { Stage } from './view/stage'; import { audio } from './audio'; import { haptic } from './haptics'; import { save, metaOf } from './store'; import { botX } from './bot'; import { track } from './services';
+import { makeLevel, PLAY_X, BOSSES, ZONES, type Level, type BossId, type SkillId, type WeaponId } from './data';
 export interface Hud { toast(s: string, css: string): void; boss(ev: string, b: BossState): void; tick(s: Sim, dt: number): void; hurt(): void; skill(id: SkillId, on: boolean): void; over(win: boolean): void; loading(on: boolean): void }
 const endlessLevel = (): Level => ({ stage: 6, zone: 1, name: '无尽', length: 420, events: [], boss: 'siege', endless: true, seed: (Date.now() / 1000) | 0 });
 export class Game {
@@ -11,18 +11,21 @@ export class Game {
       sfx: (n, v) => { if (!quiet()) audio.play(n, v); }, haptic: n => { if (!quiet()) haptic(n); }, shake: a => { if (!quiet()) st.shake(a); }, stop: () => {},
       hit: (x, y, z, w, b) => { if (!quiet()) st.hit(x, y, z, w, b); }, kill: (f, vx, vy) => { if (!quiet()) st.kill(f, vx, vy); }, boom: (x, y, r, k) => { if (!quiet()) st.boom(x, y, r, k); }, arc: (...a) => { if (!quiet()) st.arc(...a); }, dmg: (...a) => { if (!quiet()) st.dmg(...a); },
       men: (n, x, y) => { if (!quiet()) st.men(n, x, y); }, lost: (x, y, n) => { if (!quiet()) { st.lost(x, y, n); g.hud.hurt(); } }, toast: (s, c) => { if (!quiet()) g.hud.toast(s, c); }, gate: (q, s, ok) => { if (!quiet()) st.gate(q, s, ok); }, podOpen: p => { if (!quiet()) st.podOpen(p); }, muzzle: (...a) => { if (!quiet()) st.muzzle(...a); },
-      boss: (ev, b) => { if (!quiet() || ev === 'enter') st.bossFx(ev, b); g.hud.boss(ev, b); if (ev === 'enter') void audio.music('boss'); if (ev === 'die') { void audio.music(g.level?.endless ? 'battle' : ''); if (g.level?.endless) void g.advanceZone(); } }, skill: (id, on) => { st.skillFx(id, on); g.hud.skill(id, on); if (on && !quiet()) audio.play(id === 'aegis' ? 'shield' : id === 'strike' ? 'thrust' : 'weapon'); }, gateHit: (...a) => { if (!quiet()) st.gateHit(...a); },
+      boss: (ev, b) => { if (!quiet() || ev === 'enter') st.bossFx(ev, b); g.hud.boss(ev, b); if (ev === 'enter') void audio.music('boss'); if (ev === 'die') { void audio.music(g.level?.endless ? 'battle' : ''); if (g.level?.endless && !g.level.limit) void g.advanceZone(); } }, skill: (id, on) => { st.skillFx(id, on); g.hud.skill(id, on); if (on && !quiet()) audio.play(id === 'aegis' ? 'shield' : id === 'strike' ? 'thrust' : 'weapon'); }, gateHit: (...a) => { if (!quiet()) st.gateHit(...a); },
     };
     this.sim = new Sim(fx);
   }
-  async start(stageNo: number | 'endless') {
-    this.hud.loading(true); this.mode = 'menu'; const meta = metaOf(save), lv = stageNo === 'endless' ? endlessLevel() : makeLevel(stageNo, meta); this.level = lv;
-    await Promise.all([this.stage.setZone(lv.zone), ...(lv.endless ? (Object.keys(BOSSES) as BossId[]) : [lv.boss]).map(b => this.stage.loadBoss(b))]); this.stage.reset(); this.sim.start(lv, meta); this.stage.frame(this.sim, 0.001); this.stage.warm(); this.settle = 45; this.lt = performance.now(); this.mode = 'play'; void audio.music('battle'); this.hud.loading(false);
+  /** 传入现成的关卡和战前属性就按它打（本周战区）；energy 是开局技能能量 */
+  async start(stageNo: number | 'endless' | { lv: Level; meta: Meta }, o: { energy?: number; weapon?: WeaponId } = {}) {
+    this.hud.loading(true); this.mode = 'menu'; const own = typeof stageNo === 'object' ? stageNo : null, meta = own ? own.meta : { ...metaOf(save), weapon: o.weapon ?? save.weapon }, lv = own ? own.lv : stageNo === 'endless' ? endlessLevel() : makeLevel(stageNo as number, meta); this.level = lv;
+    await Promise.all([this.stage.setZone(lv.zone), ...(lv.limit ? [...new Set(lv.events.flatMap(e => e.t === 'boss' ? [e.id] : []))] : lv.endless ? (Object.keys(BOSSES) as BossId[]) : [lv.boss]).map(b => this.stage.loadBoss(b))]); this.stage.reset(); this.sim.start(lv, meta); if (o.energy) this.sim.energy = o.energy; this.stage.frame(this.sim, 0.001); this.stage.warm(); this.settle = 45; this.lt = performance.now(); this.mode = 'play'; void audio.music('battle'); this.hud.loading(false); track('start', { mode: lv.limit ? 'week' : lv.endless ? 'endless' : 'stage', stage: lv.stage });
   }
   private async advanceZone() { if (this.zoneBusy) return; this.zoneBusy = true; const z = this.sim.bosses % 3 + 1; this.stage.world.preload(z); await new Promise(r => setTimeout(r, 2300)); if (this.level?.endless) { this.stage.flash = 0.8; await this.stage.setZone(z); this.stage.flash = 0.8; this.hud.toast(ZONES[z - 1].name, '#4fd8ff'); } this.zoneBusy = false; }
   /** 截图 / 平衡测试：快进到某个时刻 */
   warp(sec: number) { this.warping = true; for (let t = 0; t < sec && this.sim.state === 'play'; t += 1 / 60) { this.sim.tx = botX(this.sim); if (this.sim.lv.endless) this.sim.tickEndless(1 / 60); this.sim.update(1 / 60); } this.warping = false; }
   setQuality(q: number) { this.auto = q < 0; this.step = 0; this.stage.setRes(1); this.stage.setQuality(q < 0 ? 2 : q); }
+  /** 看完广告后接着打 */
+  revive() { if (this.mode !== 'over' || this.sim.state !== 'lose') return; this.sim.revive(); this.lt = performance.now(); this.settle = 30; this.mode = 'play'; void audio.music(this.sim.boss ? 'boss' : 'battle'); }
   pause(on: boolean) { if (on && this.mode === 'play') { this.mode = 'pause'; audio.duck(true); } else if (!on && this.mode === 'pause') { this.mode = 'play'; this.lt = performance.now(); audio.duck(false); } }
   steer(dx: number) { const s = this.sim; if (this.mode === 'play' && !this.bot) s.tx = Math.max(-PLAY_X, Math.min(PLAY_X, s.tx + dx)); }
   skill() { if (this.mode === 'play') this.sim.useSkill(); }

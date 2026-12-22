@@ -1,16 +1,16 @@
 // ============ 战斗模拟（与渲染、DOM 完全无关，可在 node 里跑平衡测试） ============
-import { RW, PLAY_X, RUN, SPAWN_AHEAD, WEAPONS, WEAPON_IDS, FOES, CRAWLER, BLASTER, DRONE, BRUTE, BOSS, BOSSES, SKILLS, RNG_MIN, RNG_MAX, rng, endlessSegment, type WeaponId, type Weapon, type Level, type Ev, type GateOp, type SkillId, type BossId, type Form } from './data';
+import { RW, PLAY_X, RUN, SPAWN_AHEAD, WEAPONS, WEAPON_IDS, FOES, CRAWLER, BLASTER, DRONE, BRUTE, BOSS, BOSSES, SKILLS, RNG_MIN, RNG_MAX, BASE_MEN, rng, endlessSegment, skillStat, type SkillStat, type WeaponId, type Weapon, type Level, type Ev, type GateOp, type SkillId, type BossId, type Form } from './data';
 
 export interface Soldier { x: number; o: number; kind: 0 | 1 | 2; ph: number; recoil: number; fire: number; born: number; tx: number; to: number }
 export interface Foe { id: number; k: number; x: number; y: number; z: number; hp: number; max: number; r: number; spd: number; vx: number; kb: number; flash: number; ph: number; dead: boolean; hurtBar: number; sway: number; next: number }
-export interface Bullet { x: number; y: number; vx: number; vy: number; dmg: number; pierce: number; life: number; w: Weapon; tier: number; big: boolean; last: number; gate: number; range: number }
+export interface Bullet { x: number; y: number; vx: number; vy: number; dmg: number; pierce: number; life: number; w: Weapon; tier: number; big: boolean; last: number; gate: number; range: number; /** 弹体粗细：单发越重越粗 */ fat: number }
 export interface GateSide { op: GateOp; cur: number; acc: number; bump: number; ver: number }
 export interface Gate { y: number; s: [GateSide, GateSide]; passed: -1 | 0 | 1; fade: number; sel: -1 | 0 | 1 }
 export interface Pod { x: number; y: number; hp: number; max: number; id: WeaponId | 'men'; flash: number; dead: boolean; drop: number }
 export interface Barrel { x: number; y: number; hp: number; dead: boolean; flash: number }
 export interface Hazard { t: number; delay: number; kind: 'circle' | 'lane' | 'sweep'; x: number; o: number; r: number; dur: number; x1: number; tick: number; done: boolean }
-export interface BossState { foe: Foe; id: BossId; o: number; mode: 'enter' | 'idle' | 'cast' | 'dash' | 'dead'; t: number; move: number; anim: string; animT: number; rage: boolean; shown: number }
-export interface Meta { men: number; atk: number; rate: number; charge: number; armor: number; energy: number; weapon: WeaponId; skill: SkillId }
+export interface BossState { foe: Foe; id: BossId; o: number; mode: 'enter' | 'idle' | 'cast' | 'dash' | 'dead'; t: number; move: number; anim: string; animT: number; rage: boolean; shown: number; /** 交战秒数；拖太久会越打越凶 */ age: number }
+export interface Meta { men: number; atk: number; rate: number; charge: number; armor: number; energy: number; weapon: WeaponId; skill: SkillId; /** 技能等级，0 起 */ skl: number }
 export interface Fx {
   sfx(n: string, v?: number): void; haptic(n: string): void; shake(a: number): void; stop(t: number): void;
   hit(x: number, y: number, z: number, w: Weapon, big: boolean): void; kill(f: Foe, vx: number, vy: number): void; boom(x: number, y: number, r: number, kind?: string): void;
@@ -19,7 +19,7 @@ export interface Fx {
   boss(ev: string, b: BossState): void; skill(id: SkillId, on: boolean): void; gateHit(x: number, y: number, z: number, good: boolean): void;
 }
 export type State = 'idle' | 'play' | 'win' | 'lose';
-const CELL = 1.5, COLS = 9, ROWS = 96;
+const CELL = 1.5, COLS = 9, ROWS = 96, GUNS = [1, 2, 3];
 
 export function compose(n: number): [number, number, number] {
   const mech = Math.min(4, Math.floor(Math.max(0, n - 80) / 60)); let rem = n - mech * 60;
@@ -27,12 +27,16 @@ export function compose(n: number): [number, number, number] {
   return [Math.min(36, rem), heavy, mech];
 }
 
+/** 限时战撑满时间，每名幸存士兵加的分 */
+export const LAST_BONUS = 100;
+/** 复活补员人数 */
+export const reviveMen = (max: number, k = 0.5) => Math.max(BASE_MEN, Math.round(max * k));
 export class Sim {
   state: State = 'idle'; lv!: Level; meta!: Meta; r = rng(1);
   time = 0; dist = 0; speed = 0; sx = 0; tx = 0; vx = 0;
   men = 0; atk = 1; rate = 1; rng = 1; shots = 0; weapon: Weapon = WEAPONS.rifle; tier = 1;
   /** 队伍中心与占地：半宽、前沿、后沿。始终收成纵队，最多占不到半条路，走位和选门才有意义 */
-  cx = 0; hw = 1; fr = 1; bk = 1; private bps = 1;
+  cx = 0; hw = 1; fr = 1; bk = 1; private bps = 1; private per = 3; sk: SkillStat = skillStat('strike', 0);
   soldiers: Soldier[] = []; foes: Foe[] = []; bullets: Bullet[] = []; gates: Gate[] = []; pods: Pod[] = []; barrels: Barrel[] = []; hazards: Hazard[] = [];
   boss: BossState | null = null; ei = 0; events: Ev[] = [];
   energy = 0; skillT = 0; skillY = 0; private skillAcc = 0; shieldPulse = 0;
@@ -43,16 +47,19 @@ export class Sim {
 
   start(lv: Level, meta: Meta) {
     this.lv = lv; this.meta = meta; this.r = rng(lv.seed * 31 + 5); this.state = 'play';
-    this.time = 0; this.dist = 0; this.speed = 0; this.sx = this.cx = this.tx = this.vx = 0; this.men = 0; this.atk = meta.atk; this.rate = meta.rate; this.rng = 1; this.shots = 0; this.weapon = WEAPONS[meta.weapon]; this.tier = 1;
+    this.time = 0; this.dist = 0; this.speed = 0; this.sx = this.cx = this.tx = this.vx = 0; this.men = 0; this.atk = meta.atk; this.rate = meta.rate; this.rng = 1; this.shots = 0; this.weapon = WEAPONS[meta.weapon]; this.tier = 1; this.sk = skillStat(meta.skill, meta.skl);
     this.soldiers = []; this.foes = []; this.bullets = []; this.gates = []; this.pods = []; this.barrels = []; this.hazards = []; this.booms = []; this.boss = null; this.ei = 0; this.events = lv.events.slice();
     this.energy = 35; this.skillT = 0; this.kills = this.score = this.combo = this.bestCombo = this.maxMen = this.lostMen = 0; this.comboT = 0; this.seg = 0; this.bosses = 0; this.segEnd = lv.length;
     this.endT = -1; this.slow = 1; this.slowT = 0; this.hitstop = 0; this.invuln = 0; this.warn = 0; this.pendingClear = 0; this.shieldPulse = 0;
-    if (lv.endless) { const s = endlessSegment(0, 0, this.est(), lv.seed); this.events = s.events; this.segEnd = s.end; }
+    if (lv.endless && !lv.limit) { const s = endlessSegment(0, 0, this.est(), lv.seed); this.events = s.events; this.segEnd = s.end; }
     this.addMen(meta.men, 0, 0, true);
   }
-  private est() { return { n: Math.max(8, this.men), atk: this.atk, rate: this.rate, rng: this.rng, shots: 1 + this.shots }; }
+  private est() { return { n: Math.max(BASE_MEN, this.men), atk: this.atk, rate: this.rate, rng: this.rng, shots: 1 + this.shots }; }
   get progress() { return this.lv.endless ? Math.min(1, 1 - (this.segEnd - this.dist) / (this.seg ? 420 : 420)) : Math.min(1, this.dist / this.lv.length); }
-  get power() { return Math.pow(this.men, 0.92) * this.weapon.rate * this.weapon.dmg * this.weapon.shots * this.atk * this.rate * this.tierMul(); }
+  /** 全军火力（每秒伤害）：和人数成正比 */
+  /** 界面显示的火力：过载期间把射速倍率也算进去 */
+  get firepower() { return this.power * (this.skillT > 0 ? this.sk.rate : 1); }
+  get power() { return this.men * this.weapon.rate * this.weapon.dmg * this.weapon.shots * this.atk * this.rate * this.tierMul() * (1 + this.shots * 0.62); }
   private tierMul() { return 1 + (this.tier - 1) * 0.2; }
 
   // ================================================================ 主循环
@@ -77,6 +84,7 @@ export class Sim {
     this.buildGrid(); this.moveSoldiers(dt); if (live) this.fire(dt); this.moveBullets(dt); this.moveFoes(dt); if (this.boss) this.bossAI(dt); this.hazard(dt); this.objects(dt); this.skill(dt);
     for (let i = this.booms.length - 1; i >= 0; i--) { const b = this.booms[i]; b.t -= dt; if (b.t <= 0) { this.booms.splice(i, 1); this.explode(b.x, b.y, b.r, b.dmg); } }
     if (this.comboT > 0 && (this.comboT -= dt) <= 0) this.combo = 0;
+    if (live && this.lv.limit && this.time >= this.lv.limit) { this.score += this.men * LAST_BONUS; this.endT = 1.2; this.slow = 0.3; this.slowT = 1; this.fx.haptic('win'); }
     if (this.invuln > 0) this.invuln -= dt; if (this.warn > 0) this.warn -= dt;
     if (this.foes.length > 40 || this.time % 0.5 < dt) this.foes = this.foes.filter(f => !f.dead); else for (let i = this.foes.length - 1; i >= 0; i--) if (this.foes[i].dead) this.foes.splice(i, 1);
     if (this.men <= 0 && live) { this.endT = 1.5; this.slow = 0.35; this.slowT = 1.2; this.fx.sfx('lose'); this.fx.haptic('fail'); }
@@ -97,8 +105,8 @@ export class Sim {
   /** 散兵：路上永远有东西可打，血量刚好一两枪 */
   private trickT = 0;
   private trickle(dt: number) {
-    if ((this.trickT -= dt) > 0) return; this.trickT = 0.5; let n = 0; for (const f of this.foes) if (!f.dead && f.k !== BOSS && f.y - this.dist < 58) n++; const boss = !!this.boss; if (this.boss?.mode === 'dead' || n > (boss ? 5 : 13)) return;
-    const c = (boss ? 3 : 6) + Math.floor(this.r() * 4), x = (this.r() - 0.5) * 5.4, hp = Math.max(3, this.power / 24 / (this.weapon.rate * this.rate) * 0.95); for (let i = 0; i < c; i++) this.spawn(this.r() < 0.05 ? BLASTER : CRAWLER, x + (this.r() - 0.5) * 4, this.dist + (boss ? 40 : 50) + i * 1.1 + this.r() * 2, hp);
+    if ((this.trickT -= dt) > 0) return; this.trickT = 0.5; let n = 0; for (const f of this.foes) if (!f.dead && f.k !== BOSS && f.y - this.dist < 58) n++; const boss = !!this.boss; if (this.boss?.mode === 'dead' || n > (boss ? 5 : 4 + Math.min(10, this.men * 0.3))) return;
+    const c = 3 + Math.floor(this.r() * 4 + (boss ? 0 : Math.min(8, this.men / 14))), x = (this.r() - 0.5) * 5.4, hp = Math.max(3, this.per * 0.95); for (let i = 0; i < c; i++) this.spawn(this.r() < 0.05 ? BLASTER : CRAWLER, x + (this.r() - 0.5) * 4, this.dist + (boss ? 40 : 50) + i * 1.1 + this.r() * 2, hp);
   }
   spawn(k: number, x: number, y: number, hp: number): Foe {
     const s = FOES[k], h = k === BOSS ? hp : hp * s.hp; const f: Foe = { id: this.nid++, k, x: Math.max(-RW + s.r, Math.min(RW - s.r, x)), y, z: 0, hp: h, max: h, r: s.r, spd: s.spd * (0.88 + this.r() * 0.24), vx: 0, kb: 0, flash: 0, ph: this.r(), dead: false, hurtBar: 0, sway: 0, next: -1 };
@@ -151,15 +159,16 @@ export class Sim {
   }
   private fire(dt: number) {
     const S = this.soldiers, W = this.weapon, od = this.skillT > 0 && this.meta.skill === 'overdrive'; if (!S.length) return;
-    const step = Math.max(1, Math.ceil(S.length / 24)); let sh = 0; for (let i = 0; i < S.length; i++) if (S[i].kind > 0 || i % step === 0) sh++;
-    const n92 = Math.pow(this.men, 0.92), per = n92 / sh * W.dmg * this.atk * this.tierMul(), rate = W.rate * this.rate * (od ? 2.2 : 1); let snd = false;
-    const extra = this.shots, fan = W.id === 'scatter', shots = W.shots + (fan ? extra * 2 : extra), eff = fan ? (1 + extra * 0.62) * W.shots / shots : (1 + extra * 0.62) / (1 + extra); this.bps = Math.max(1, sh * rate * shots); const reach = W.range * this.rng;
+    const extra = this.shots, fan = W.id === 'scatter', shots = W.shots + (fan ? extra * 2 : extra), eff = fan ? (1 + extra * 0.62) * W.shots / shots : (1 + extra * 0.62) / (1 + extra), reach = W.range * this.rng * (od ? this.sk.reach : 1), rate = W.rate * this.rate * (od ? this.sk.rate : 1);
+    // 人越多，枪口越多：步兵一人一枪，重装双管，机甲三管。同屏弹量超标时隔人开火，伤害摊到剩下的子弹上，总火力不变
+    let sh = 0; for (const s of S) sh += GUNS[s.kind]; const step = Math.max(1, Math.ceil(sh * rate * shots * reach / W.speed / 460)); if (step > 1) { sh = 0; for (let i = 0; i < S.length; i++) if (i % step === 0) sh += GUNS[S[i].kind]; }
+    const per = this.men / sh * W.dmg * this.atk * this.tierMul(), fat = Math.min(1.7, 1 + 0.16 * Math.log2(Math.max(1, per * eff / W.dmg))); this.per = per * eff; this.bps = Math.max(1, sh * rate * shots); let snd = false;
     for (let i = 0; i < S.length; i++) {
-      const s = S[i]; if (s.kind === 0 && i % step) continue; if (s.born < 0.9) continue; s.fire -= dt; if (s.fire > 0) continue; s.fire = Math.max(0.01, s.fire + (1 / rate) * (0.9 + this.r() * 0.2)); if (this.bullets.length > 620) continue;
+      const s = S[i]; if (i % step) continue; if (s.born < 0.9) continue; s.fire -= dt; if (s.fire > 0) continue; s.fire = Math.max(0.01, s.fire + (1 / rate) * (0.9 + this.r() * 0.2)); if (this.bullets.length > 620) continue;
       s.recoil = 1; snd = true; const mx = s.x + (s.kind === 2 ? 0.9 : 0.12), my = this.dist + s.o + (s.kind === 2 ? 1.6 : 1.2); this.fx.muzzle(mx, my, W, s.kind > 0);
-      for (let q = 0; q < shots; q++) {
-        const off = q - (shots - 1) / 2, a = fan ? off * W.spread * 5 / shots : 0, x0 = fan ? 0 : off * 0.26, j = (this.r() - 0.5) * W.spread;
-        this.bullets.push({ x: mx + x0, y: my, vx: Math.sin(a + j) * W.speed, vy: Math.cos(a + j) * W.speed, dmg: per * eff, pierce: W.pierce + (od ? 2 : 0) + (W.id === 'rail' ? this.tier : this.tier >= 4 ? 1 : 0), life: reach / W.speed, range: reach, w: W, tier: this.tier, big: s.kind > 0, last: 0, gate: 0 });
+      const g = GUNS[s.kind]; for (let q = 0; q < shots * g; q++) {
+        const off = q % shots - (shots - 1) / 2, a = fan ? off * W.spread * 5 / shots : 0, x0 = (fan ? 0 : off * 0.26) + (Math.floor(q / shots) - (g - 1) / 2) * 0.42, j = (this.r() - 0.5) * W.spread;
+        this.bullets.push({ x: mx + x0, y: my, vx: Math.sin(a + j) * W.speed, vy: Math.cos(a + j) * W.speed, dmg: per * eff, pierce: W.pierce + (od ? this.sk.pierce : 0) + (W.id === 'rail' ? this.tier : this.tier >= 4 ? 1 : 0), life: reach / W.speed, range: reach, w: W, tier: this.tier, big: s.kind > 0, last: 0, gate: 0, fat });
       }
     }
     if (snd) this.fx.sfx(W.sfx);
@@ -215,7 +224,7 @@ export class Sim {
   }
   stop(t: number) { if (this.stopCd <= 0) { this.hitstop = t; this.stopCd = 0.22; this.fx.stop(t); } }
   area(x: number, y: number, R: number, dmg: number, kb: number, skip = 0) { for (const f of this.foes) { if (f.dead || f.id === skip) continue; const d = Math.hypot(f.x - x, f.y - y); if (d < R + f.r * 0.6) { f.kb += kb * (1 - d / (R + 1)) / FOES[f.k].mass; f.vx += (f.x - x) / (d + 0.3) * kb * 0.5 / FOES[f.k].mass; this.damage(f, dmg * (f.k === BOSS ? 0.25 : 1), f.x, f.y, null); } } }
-  private explode(x: number, y: number, r: number, dmg: number) { this.fx.boom(x, y, r); this.fx.sfx('boom'); this.fx.haptic('boom'); this.fx.shake(0.22); this.area(x, y, r, dmg, 8); for (const q of this.barrels) if (!q.dead && Math.hypot(q.x - x, q.y - y) < r + 0.6) this.popBarrel(q); if (y - this.dist < this.fr + r * 0.5 && y - this.dist > -this.bk && Math.abs(x - this.cx) < this.hw + r * 0.6) this.loseMen(3, x, y - this.dist); }
+  private explode(x: number, y: number, r: number, dmg: number) { this.fx.boom(x, y, r); this.fx.sfx('boom'); this.fx.haptic('boom'); this.fx.shake(0.22); this.area(x, y, r, dmg, 8); for (const q of this.barrels) if (!q.dead && Math.hypot(q.x - x, q.y - y) < r + 0.6) this.popBarrel(q); if (y - this.dist < this.fr + r * 0.5 && y - this.dist > -this.bk && Math.abs(x - this.cx) < this.hw + r * 0.6) this.loseMen(this.toll(3, 0.025), x, y - this.dist); }
   private popBarrel(q: Barrel) { q.dead = true; this.booms.push({ x: q.x, y: q.y, r: 3.3, dmg: this.power * 0.5, t: 0.08 }); this.stop(0.03); }
 
   // ================================================================ 敌人
@@ -236,8 +245,9 @@ export class Sim {
   }
   private contact(f: Foe, shield: boolean) {
     if (shield) { this.shieldPulse = 1; this.kill(f, null); this.fx.boom(f.x, f.y, 1.2, 'shield'); return; }
-    const o = f.y - this.dist; if (f.k === BRUTE) { this.loseMen(Math.max(5, Math.round(this.men * 0.07)), f.x, o); this.fx.shake(0.6); this.kill(f, null); }
-    else if (f.k === BLASTER) { f.dead = true; this.fx.boom(f.x, f.y, 2.2); this.fx.sfx('boom'); this.loseMen(3, f.x, o); } else { this.loseMen(1 + (this.lv.endless ? Math.floor(this.seg / 3) : 0), f.x, o, 'swarm'); this.fx.kill(f, (this.r() - 0.5) * 6, 5); this.fx.sfx('kill'); f.dead = true; }
+    const o = f.y - this.dist; if (f.k === BRUTE) { this.loseMen(Math.max(3, Math.round(this.men * 0.08)), f.x, o); this.fx.shake(0.6); this.kill(f, null); }
+    else if (f.k === BLASTER) { f.dead = true; this.fx.boom(f.x, f.y, 2.2); this.fx.sfx('boom'); this.loseMen(this.toll(3, 0.025), f.x, o); } else { if (this.men > 24 || this.r() < 0.35 + this.men * 0.027) this.loseMen(this.toll(1, 0.009), f.x, o, 'swarm'); // 人少时不一定减员，免得开局漏一两只就全灭
+      this.fx.kill(f, (this.r() - 0.5) * 6, 5); this.fx.sfx('kill'); f.dead = true; }
   }
 
   // ================================================================ 闸门 / 补给
@@ -264,39 +274,42 @@ export class Sim {
   }
   private applyGate(g: Gate, i: 0 | 1) {
     const s = g.s[i], op = s.op, v = Math.round(s.cur), good = v >= 0, sg = (n: number) => (n < 0 ? '−' : '+') + Math.abs(n), T: string[] = [], x = i ? 2.1 : -2.1;
-    const cut = (n: number) => { const a = this.meta.armor; this.meta.armor = 0; this.invuln = 0; this.loseMen(Math.min(this.men - 1, Math.round(n)), this.cx, 0, 'gate'); this.meta.armor = a; };
+    const f0 = this.power, cut = (n: number) => { const a = this.meta.armor; this.meta.armor = 0; this.invuln = 0; this.loseMen(Math.min(this.men - 1, Math.round(n)), this.cx, 0, 'gate'); this.meta.armor = a; };
     if (op.k === 'men') { if (good) this.addMen(v, x, g.y); else cut(-v); T.push(`兵力 ${sg(v)}`); }
     else if (op.k === 'pct') { if (good) this.addMen(Math.round(this.men * v / 100), x, g.y); else cut(-this.men * v / 100); T.push(`兵力 ${sg(v)}%`); }
     else if (op.k === 'mul') { this.addMen(Math.round(Math.min(400, this.men * (op.v - 1))), x, g.y); T.push(`兵力 ×${op.v}`); }
     else if (op.k === 'atk' || op.k === 'rate' || op.k === 'range') this.stat(op.k, v, T);
     else if (op.k === 'shots') { this.shots = Math.min(3, this.shots + op.v); T.push(`弹道 +${op.v}`); } else if (op.k === 'energy') { this.energy = Math.min(100, this.energy + v); T.push(`能量 +${v}`); } else if (op.k === 'weapon') this.equip(op.id);
     if (op.cost) { if (op.cost.k === 'pct') { cut(-this.men * op.cost.v / 100); T.push(`兵力 ${sg(op.cost.v)}%`); } else this.stat(op.cost.k, op.cost.v, T); }
+    if (op.k === 'men' || op.k === 'pct' || op.k === 'mul') { const d = Math.round((this.power / f0 - 1) * 100); if (d) T.push(`火力 ${sg(d)}%`); }
     const txt = T.join('  ');
     this.fx.gate(g, i, good); if (txt) this.fx.toast(txt, good ? '#ffd23a' : '#ff5a4d'); this.fx.sfx(good ? 'gate' : 'gatebad'); this.fx.haptic(good ? 'good' : 'bad');
   }
   private stat(k: 'atk' | 'rate' | 'range', v: number, T: string[]) { if (k === 'atk') this.atk = Math.max(0.5, this.atk + v / 100); else if (k === 'range') this.rng = Math.max(RNG_MIN, Math.min(RNG_MAX, this.rng + v / 100)); else this.rate = Math.max(0.5, Math.min(3.2, this.rate + v / 100)); T.push(`${{ atk: '火力', rate: '射速', range: '射程' }[k]} ${v < 0 ? '−' : '+'}${Math.abs(v)}%`); }
   equip(id: WeaponId) { if (this.weapon.id === id) { this.tier = Math.min(5, this.tier + 1); this.fx.toast(`${this.weapon.name} Lv.${this.tier}`, this.weapon.css); } else { this.weapon = WEAPONS[id]; this.tier = Math.min(5, this.tier + (this.tier > 1 ? 0 : 1)); this.fx.toast(`换装 · ${this.weapon.name}`, this.weapon.css); } this.fx.sfx('weapon'); this.fx.sfx('reward'); this.fx.haptic('good'); }
-  private openPod(p: Pod) { p.dead = true; this.fx.podOpen(p); this.fx.sfx('boom'); this.fx.shake(0.3); if (p.id === 'men') { const n = Math.max(10, Math.round(this.men * 0.22)); this.addMen(n, p.x, p.y); this.fx.toast(`空降增援 +${n}`, '#ffd23a'); this.fx.sfx('reward'); } else this.equip(p.id); }
+  private openPod(p: Pod) { p.dead = true; this.fx.podOpen(p); this.fx.sfx('boom'); this.fx.shake(0.3); if (p.id === 'men') { const n = Math.max(5, Math.round(this.men * 0.22)); this.addMen(n, p.x, p.y); this.fx.toast(`空降增援 +${n}`, '#ffd23a'); this.fx.sfx('reward'); } else this.equip(p.id); }
 
   // ================================================================ 主动技能
-  useSkill() { if (this.energy < 100 || this.skillT > 0 || this.state !== 'play' || this.endT >= 0) return false; this.energy = 0; const s = SKILLS[this.meta.skill]; this.skillT = s.dur; this.skillY = -16; this.skillAcc = 0; this.fx.skill(s.id, true); this.fx.haptic('skill'); this.fx.sfx('skill'); return true; }
+  useSkill() { if (this.energy < 100 || this.skillT > 0 || this.state !== 'play' || this.endT >= 0) return false; this.energy = 0; const s = SKILLS[this.meta.skill]; this.skillT = this.sk.dur; this.skillY = -16; this.skillAcc = 0; this.fx.skill(s.id, true); this.fx.haptic('skill'); this.fx.sfx('skill'); return true; }
   private skill(dt: number) {
     if (this.shieldPulse > 0) this.shieldPulse = Math.max(0, this.shieldPulse - dt * 5); if (this.skillT <= 0) return; const id = this.meta.skill; this.skillT -= dt;
-    if (id === 'strike') { this.skillY += dt * 30; this.skillAcc += dt; while (this.skillAcc > 0.045) { this.skillAcc -= 0.045; const o = this.skillY + 7; if (o > 4 && o < 58) { const x = (this.r() - 0.5) * 7.6, y = this.dist + o + this.r() * 3; this.fx.boom(x, y, 1.9, 'strike'); this.area(x, y, 2.3, this.power * 0.16, 7); this.fx.shake(0.16); if (this.r() < 0.4) { this.fx.sfx('boom'); this.fx.haptic('boom'); } } } }
-    if (this.skillT <= 0) this.fx.skill(id, false);
+    if (id === 'strike') { this.skillY += dt * 30; if (this.skillY > 62 && this.skillT > 1) { this.skillY = -16; this.fx.sfx('thrust'); } this.skillAcc += dt; while (this.skillAcc > 0.045) { this.skillAcc -= 0.045; const o = this.skillY + 7; if (o > 4 && o < 58) { const x = (this.r() - 0.5) * 7.6, y = this.dist + o + this.r() * 3; this.fx.boom(x, y, 1.9, 'strike'); this.area(x, y, this.sk.r, this.power * this.sk.dmg, 7); this.fx.shake(0.16); if (this.r() < 0.4) { this.fx.sfx('boom'); this.fx.haptic('boom'); } } } }
+    if (this.skillT <= 0) { this.fx.skill(id, false); if (this.sk.blast) { const y = this.dist + this.fr + 5; this.fx.boom(this.cx, y, 7, 'shield'); this.fx.sfx('bigboom'); this.fx.haptic('boom'); this.fx.shake(0.7); this.area(this.cx, y, 11, this.power * this.sk.blast, 16); } }
   }
 
   // ================================================================ 首领
-  private spawnBoss(id: BossId, y: number, hp: number) { const f = this.spawn(BOSS, 0, this.dist + 44, hp); f.x = 0; f.z = BOSSES[id].fly; this.boss = { foe: f, id, o: 44, mode: 'enter', t: 0, move: 0, anim: 'walk', animT: 0, rage: false, shown: hp }; this.fx.boss('enter', this.boss); this.fx.sfx('roar'); this.fx.haptic('warn'); void y; }
+  private spawnBoss(id: BossId, y: number, hp: number) { const f = this.spawn(BOSS, 0, this.dist + 44, hp); f.x = 0; f.z = BOSSES[id].fly; this.boss = { foe: f, id, o: 44, mode: 'enter', t: 0, move: 0, anim: 'walk', animT: 0, rage: false, shown: hp, age: 0 }; this.fx.boss('enter', this.boss); this.fx.sfx('roar'); this.fx.haptic('warn'); void y; }
   private bossAI(dt: number) {
-    const b = this.boss!, f = b.foe, d = BOSSES[b.id]; b.t += dt; b.shown += (f.hp - b.shown) * Math.min(1, dt * 4); if (b.animT > 0 && (b.animT -= dt) <= 0) b.anim = 'idle'; f.y = this.dist + b.o; if (b.mode === 'dead') return;
+    const b = this.boss!, f = b.foe, d = BOSSES[b.id]; b.t += dt; b.age += dt; b.shown += (f.hp - b.shown) * Math.min(1, dt * 4); if (b.animT > 0 && (b.animT -= dt) <= 0) b.anim = 'idle'; f.y = this.dist + b.o; if (b.mode === 'dead') return;
     if (!b.rage && f.hp < f.max * 0.45) { b.rage = true; this.fx.boss('rage', b); this.fx.sfx('roar'); this.fx.shake(0.7); }
     const HOLD = 17.5;
     if (b.mode === 'enter') { b.o -= dt * 13; if (b.o <= HOLD) { b.o = HOLD; b.mode = 'idle'; b.t = 0; b.anim = 'attack'; b.animT = 1.1; this.fx.shake(0.8); this.fx.sfx('roar'); this.fx.sfx('low'); } }
-    else if (b.mode === 'idle') { f.x += (Math.max(-1.3, Math.min(1.3, this.sx * 0.6)) - f.x) * dt * 0.8; if (b.t > (b.rage ? 1.25 : 1.9)) { const mv = d.moves[b.move++ % d.moves.length]; this.cast(b, mv); } }
-    else if (b.mode === 'cast') { if (b.t > (b.rage ? 1.5 : 2)) { b.mode = 'idle'; b.t = 0; } }
+    else if (b.mode === 'idle') { f.x += (Math.max(-1.3, Math.min(1.3, this.sx * 0.6)) - f.x) * dt * 0.8; if (b.t > (b.rage ? 1.25 : 1.9) / this.fury) { const mv = d.moves[b.move++ % d.moves.length]; this.cast(b, mv); } }
+    else if (b.mode === 'cast') { if (b.t > (b.rage ? 1.5 : 2) / Math.min(1.5, this.fury)) { b.mode = 'idle'; b.t = 0; } }
     else if (b.mode === 'dash') { const T = b.t; if (T < 1.05) b.o = HOLD + T * 1.6; else if (T < 1.5) b.o += (2.2 - b.o) * Math.min(1, dt * 11); else { b.o += (HOLD - b.o) * Math.min(1, dt * 2.4); if (T > 3) { b.o = HOLD; b.mode = 'idle'; b.t = 0; } } }
   }
+  /** 首领战超过 40 秒后逐渐加压，免得残兵和首领没完没了地耗 */
+  private get fury() { return this.boss ? 1 + Math.max(0, this.boss.age - 40) / 30 : 1; }
   private cast(b: BossState, mv: string) {
     b.mode = 'cast'; b.t = 0; b.anim = 'cast'; b.animT = 1.2; const H = this.hazards, f = b.foe, q = b.rage ? 0.85 : 1; this.fx.sfx('alarm');
     const hz = (h: Partial<Hazard>) => H.push({ t: 0, delay: 1.15 * q, kind: 'circle', x: 0, o: 0, r: 1.8, dur: 0, x1: 0, tick: 0, done: false, ...h });
@@ -315,13 +328,20 @@ export class Sim {
     }
     this.hazards = this.hazards.filter(h => !h.done);
   }
-  private hurtArea(test: (s: Soldier) => boolean, x: number, o: number, cap: number) { let n = 0; for (const s of this.soldiers) if (test(s)) n++; if (!n) return; const per = this.men / this.soldiers.length; this.loseMen(Math.max(1, Math.round(Math.min(this.men * cap, n * per * 0.55))), x, o); }
+  /** 被撞一下掉多少人：人多时按比例算，免得大军团站着不动也没事；无尽模式越往后越疼 */
+  private toll(min: number, k: number) { const v = Math.max(min, this.men * k) * (this.lv.endless ? 1 + this.seg * 0.35 : 1); return Math.floor(v) + (this.r() < v % 1 ? 1 : 0); }
+  private hurtArea(test: (s: Soldier) => boolean, x: number, o: number, cap: number) { let n = 0; for (const s of this.soldiers) if (test(s)) n++; if (!n) return; const per = this.men / this.soldiers.length; this.loseMen(Math.max(1, Math.round(Math.min(this.men * cap, n * per * 0.55) * this.fury)), x, o); }
   private bossDown() {
     const b = this.boss!; b.mode = 'dead'; b.anim = 'die'; b.animT = 99; this.hazards = []; this.bosses++; this.slow = 0.28; this.slowT = 1.3; this.fx.boss('die', b); this.fx.sfx('bigboom'); this.fx.haptic('win'); this.fx.shake(1); for (const f of this.foes) if (!f.dead && f.k !== BOSS) this.kill(f, null);
-    if (this.lv.endless) { this.seg++; const s = endlessSegment(this.seg, this.dist, this.est(), this.lv.seed); this.events = s.events; this.ei = 0; this.segEnd = s.end; this.pendingClear = 2.2; } else this.endT = 2.8;
+    if (this.lv.limit) this.pendingClear = 2.2; else if (this.lv.endless) { this.seg++; const s = endlessSegment(this.seg, this.dist, this.est(), this.lv.seed); this.events = s.events; this.ei = 0; this.segEnd = s.end; this.pendingClear = 2.2; } else this.endT = 2.8;
   }
   pendingClear = 0;
   /** 无尽模式首领倒下后继续前进 */
+  /** 阵亡后原地复活一次：按兵力峰值补员，短暂无敌，清掉贴身的敌人 */
+  revive(k = 0.5) {
+    if (this.state !== 'lose') return; this.state = 'play'; this.endT = -1; this.slow = 1; this.slowT = this.hitstop = 0; this.hazards = []; this.addMen(reviveMen(this.maxMen, k), 0, 0, true); this.invuln = 3;
+    for (const f of this.foes) if (!f.dead && f.k !== BOSS && f.y - this.dist < 16) { f.dead = true; this.fx.kill(f, (this.r() - 0.5) * 8, 7); } this.fx.boom(this.sx, this.dist + 5, 5); this.fx.shake(0.6); this.fx.sfx('bigboom'); this.fx.haptic('win');
+  }
   tickEndless(real: number) { if (this.pendingClear > 0 && (this.pendingClear -= real) <= 0) this.boss = null; }
 }
 export { WEAPON_IDS };

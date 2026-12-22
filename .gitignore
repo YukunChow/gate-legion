@@ -7,3 +7,4 @@ __pycache__/
 .env*
 .dev.vars*
 *.log
+wechat/.cache/

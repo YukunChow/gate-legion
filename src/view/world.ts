@@ -14,8 +14,8 @@ const hash = (n: number) => { let x = Math.imul(n ^ 0x5bd1e995, 0x27d4eb2d); x ^
 
 export class World {
   root = new THREE.Group(); zone = 0; sun = new THREE.DirectionalLight(); hemi = new THREE.HemisphereLight();
-  private road!: THREE.Mesh; private roadM!: THREE.MeshStandardMaterial; private inst: Record<string, THREE.InstancedMesh> = {}; private towers: THREE.InstancedMesh[] = []; private deep!: THREE.Mesh; private deepM: THREE.ShaderMaterial; private cars: THREE.InstancedMesh; private cache = new Map<number, Promise<() => void>>(); private pm: THREE.PMREMGenerator; private zg: THREE.Group | null = null; time = 0;
-  constructor(private scene: THREE.Scene, r: THREE.WebGLRenderer) {
+  private road!: THREE.Mesh; private roadM!: THREE.MeshStandardMaterial; private inst: Record<string, THREE.InstancedMesh> = {}; private towers: THREE.InstancedMesh[] = []; private deep!: THREE.Mesh; private deepM: THREE.ShaderMaterial; private cars: THREE.InstancedMesh; private cache = new Map<number, Promise<{ apply(): void; free(): void }>>(); private want = 0; private pm: THREE.PMREMGenerator; private zg: THREE.Group | null = null; time = 0;
+  constructor(private scene: THREE.Scene, private r: THREE.WebGLRenderer) {
     this.pm = new THREE.PMREMGenerator(r); scene.add(this.root, this.sun, this.sun.target, this.hemi); this.sun.position.set(-13, 24, 9); this.sun.target.position.set(0, 0, -9); this.sun.castShadow = true; const c = this.sun.shadow.camera; c.left = -12; c.right = 12; c.top = 30; c.bottom = -24; c.near = 2; c.far = 70; this.sun.shadow.mapSize.set(1536, 2560); this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.045;
     this.road = new THREE.Mesh(new THREE.PlaneGeometry(RW * 2, TL * 11), new THREE.MeshStandardMaterial()); this.road.rotation.x = -Math.PI / 2; this.road.position.z = -TL * 11 / 2 + 16; this.road.receiveShadow = true; this.root.add(this.road);
     this.deepM = new THREE.ShaderMaterial({ uniforms: { c: { value: new THREE.Color() }, f: { value: new THREE.Color() }, nf: { value: new THREE.Vector2() }, tm: { value: 0 }, sc: { value: 0 }, mode: { value: 0 } }, vertexShader: 'varying vec3 w; varying float d; void main(){ vec4 p=modelMatrix*vec4(position,1.); w=p.xyz; vec4 v=viewMatrix*p; d=-v.z; gl_Position=projectionMatrix*v; }',
@@ -29,23 +29,28 @@ export class World {
     this.deep = new THREE.Mesh(new THREE.PlaneGeometry(520, 420), this.deepM); this.deep.rotation.x = -Math.PI / 2; this.deep.position.set(0, -46, -150); this.root.add(this.deep);
     this.cars = new THREE.InstancedMesh(new THREE.BoxGeometry(0.5, 0.28, 1.9), new THREE.MeshBasicMaterial({ color: 0xffffff }), 36); this.cars.frustumCulled = false; for (let i = 0; i < 36; i++) this.cars.setColorAt(i, new THREE.Color().setHex(i % 2 ? 0xff5a3a : 0xbfeaff).multiplyScalar(2.4)); this.root.add(this.cars);
   }
-  private load(z: number) {
+  private load(z: number, gentle = false) {
     let p = this.cache.get(z); if (p) return p; const c = ZCFG[z];
     p = (async () => {
       const [bridge, city, col, nrm, orm, em, sky] = await Promise.all([glb('bridge' + z), glb(c.towers), tex(`road${z}_col`, true, true), tex(`road${z}_nrm`, false, true), tex(`road${z}_orm`, false, true), z > 1 ? tex(`road${z}_emit`, true, true) : null, tex('sky' + z)]);
-      sky.mapping = THREE.EquirectangularReflectionMapping; const env = this.pm.fromEquirectangular(sky).texture; const g = new THREE.Group(), inst: Record<string, THREE.InstancedMesh> = {}; const cnt: Record<string, number> = { rail: 18, lamp: 12, pylon: 4 };
+      sky.mapping = THREE.EquirectangularReflectionMapping; const envRT = this.pm.fromEquirectangular(sky), env = envRT.texture; const g = new THREE.Group(), inst: Record<string, THREE.InstancedMesh> = {}; const cnt: Record<string, number> = { rail: 18, lamp: 12, pylon: 4 };
       bridge.scene.traverse(o => { const m = o as THREE.Mesh; if (!m.isMesh) return; const mt = m.material as THREE.MeshStandardMaterial; mt.emissiveIntensity = z === 1 ? 1.6 : 2.6; const n = o.name.replace(/[^a-z]/g, ''); const im = new THREE.InstancedMesh(m.geometry, mt, cnt[n]); im.frustumCulled = false; im.receiveShadow = true; im.castShadow = n !== 'rail'; inst[n] = im; g.add(im); });
       // 斜拉索
       const cg: THREE.BufferGeometry[] = []; for (const s of [-1, 1]) for (const dz of [-23, -16, -9, 9, 16, 23]) { const a = new THREE.Vector3(s * 5.35, 16, 0), b = new THREE.Vector3(s * 4.8, 1, dz), l = a.distanceTo(b); const y = new THREE.CylinderGeometry(0.055, 0.055, l, 5, 1, true); y.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, b.clone().sub(a).normalize())); y.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2); cg.push(y); }
       const cb = new THREE.InstancedMesh(mergeGeometries(cg), new THREE.MeshStandardMaterial({ color: z === 1 ? 0xe8edf2 : 0x3a3d46, roughness: 0.5, metalness: 0.5 }), 4); cb.frustumCulled = false; inst.cable = cb; g.add(cb);
       const tw: THREE.InstancedMesh[] = []; city.scene.traverse(o => { const m = o as THREE.Mesh; if (!m.isMesh) return; const mt = m.material as THREE.MeshStandardMaterial; mt.emissiveIntensity = c.emit; mt.envMapIntensity = 1.2; const im = new THREE.InstancedMesh(m.geometry, mt, 40); im.frustumCulled = false; tw.push(im); g.add(im); });
       const rm = new THREE.MeshStandardMaterial({ map: col, normalMap: nrm, normalScale: new THREE.Vector2(0.8, 0.8), roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1, emissiveMap: em, emissive: em ? 0xffffff : 0, emissiveIntensity: z === 3 ? 2.4 : 2.2 }); for (const t of [col, nrm, orm, em]) if (t) { t.repeat.set(1, 11); t.anisotropy = 8; }
-      return () => { if (this.zg) this.root.remove(this.zg); this.zg = g; this.root.add(g); this.inst = inst; this.towers = tw; this.roadM = rm; this.road.material = rm; this.scene.background = sky; this.scene.backgroundRotation.y = this.scene.environmentRotation.y = c.rot; this.scene.backgroundIntensity = z === 3 ? 0.9 : 1; this.scene.environment = env; this.scene.environmentIntensity = c.env; };
+      const T = new Set<THREE.Texture>([sky]), G = new Set<THREE.BufferGeometry>(); g.traverse(o => { const m = o as THREE.InstancedMesh; if (!m.isMesh) return; G.add(m.geometry); for (const v of Object.values(m.material)) if (v instanceof THREE.Texture) T.add(v); }); for (const t of [col, nrm, orm, em]) if (t) T.add(t);
+      // 战斗中换战区：贴图一帧传一张，免得切换那一刻卡一下
+      if (gentle) for (const t of T) { this.r.initTexture(t); await new Promise(r => requestAnimationFrame(r)); }
+      const free = () => { for (const t of T) { t.dispose(); (t.source.data as ImageBitmap | null)?.close?.(); } for (const x of G) x.dispose(); g.traverse(o => { if (o instanceof THREE.InstancedMesh) o.dispose(); }); envRT.dispose(); };
+      return { free, apply: () => { if (this.zg) this.root.remove(this.zg); this.zg = g; this.root.add(g); this.inst = inst; this.towers = tw; this.roadM = rm; this.road.material = rm; this.scene.background = sky; this.scene.backgroundRotation.y = this.scene.environmentRotation.y = c.rot; this.scene.backgroundIntensity = z === 3 ? 0.9 : 1; this.scene.environment = env; this.scene.environmentIntensity = c.env; } };
     })(); this.cache.set(z, p); return p;
   }
-  preload(z: number) { void this.load(z).catch(() => { this.cache.delete(z); }); }
+  preload(z: number) { void this.load(z, true).catch(() => { this.cache.delete(z); }); }
   async set(z: number) {
-    const apply = await this.load(z); if (this.zone === z) return; this.zone = z; apply(); const c = ZCFG[z]; this.scene.fog = new THREE.Fog(c.fog, c.near, c.far); this.sun.color.setHex(c.sun); this.sun.intensity = c.sunI; this.hemi.color.setHex(c.hemi[0]); this.hemi.groundColor.setHex(c.hemi[1]); this.hemi.intensity = c.hemi[2]; const u = this.deepM.uniforms; u.c.value.setHex(c.deep); u.f.value.setHex(c.fog); u.nf.value.set(c.near + 30, c.far); u.mode.value = c.mode; this.deep.position.y = c.base;
+    this.want = z; const { apply } = await this.load(z); if (this.zone === z || this.want !== z) return; this.zone = z; apply(); for (const [k, p] of this.cache) if (k !== z) { this.cache.delete(k); void p.then(x => x.free(), () => {}); } // 显存只留当前战区，手机上一个战区就有几十兆
+    const c = ZCFG[z]; this.scene.fog = new THREE.Fog(c.fog, c.near, c.far); this.sun.color.setHex(c.sun); this.sun.intensity = c.sunI; this.hemi.color.setHex(c.hemi[0]); this.hemi.groundColor.setHex(c.hemi[1]); this.hemi.intensity = c.hemi[2]; const u = this.deepM.uniforms; u.c.value.setHex(c.deep); u.f.value.setHex(c.fog); u.nf.value.set(c.near + 30, c.far); u.mode.value = c.mode; this.deep.position.y = c.base;
   }
   update(dist: number, dt: number) {
     this.time += dt; if (!this.roadM) return; const off = (dist / TL) % 1; for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'] as const) { const t = this.roadM[k]; if (t) t.offset.y = off - 16 / TL; }

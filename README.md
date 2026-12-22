@@ -15,8 +15,9 @@
 - 左右拖动带队走位，自动开火。地面亮哪边，就进哪扇门。
 - 蓝门、绿门是增益（兵力、火力、射速、射程、弹道），红门是减益，集火可以打回正数；有的门好处和代价绑在一起。
 - 打掉补给舱换武器：步枪、霰弹、磁轨、榴弹、电枪。
-- 击杀攒能量，手动释放技能：炮艇空袭、相位护盾、军团过载。
-- 3 个战区共 15 关，另有无尽模式；局外可以升级、买武器、领成就。
+- 兵力就是火力：人越多，弹幕越密，火力数字跟着涨。
+- 击杀攒能量，手动释放技能：炮艇空袭、相位护盾、军团过载。技能可以升级，到 Lv.4 多一个新效果。
+- 3 个战区共 15 关，每关的主要敌情不同，另有无尽模式；局外可以升级、买武器、做每日任务、领战功。
 
 ## 开发
 
@@ -34,7 +35,11 @@ npm run build    # 类型检查并打包到 dist/
 | `src/data.ts` | 武器、敌人、闸门、关卡和难度数值 |
 | `src/view/` | 渲染：实例化人群（顶点动画贴图）、特效、后期、场景 |
 | `src/game.ts` `src/ui.ts` | 主循环与自动画质、界面 |
+| `src/services.ts` | 广告和数据统计的统一入口，默认都不接 |
+| `src/platform/` | 平台层（读文件、存档、声音、震动），微信版另有一份实现 |
+| `wechat/` | 微信小游戏版《万兵过境》，方案见 [docs/wechat-plan.md](docs/wechat-plan.md) |
 | `tools/balance.ts` | 平衡测试，用模拟玩家跑全部关卡 |
+| `tools/stage-seeds.ts` `tools/week-seeds.ts` | 按目标胜率调每关难度；筛选微信版每周地图 |
 | `tools/blender/` | 模型、贴图、封面的生成脚本（原始素材需自行下载） |
 
 开发模式支持调试参数，例如 `?go=5&lv=2&t=40`：第 5 关、2 级养成、快进到 40 秒。
@@ -44,6 +49,15 @@ npm run build    # 类型检查并打包到 dist/
 ```bash
 npx esbuild tools/balance.ts --bundle --platform=node --format=esm --outfile=.work/bal.mjs
 node .work/bal.mjs stage     # 还可以用 weapon、endless、eseeds
+```
+
+## 接广告和统计
+
+玩法和界面只调用 `src/services.ts`。写一个 `AdProvider`，在 `src/main.ts` 里用 `useAds()` 登记，战败复活、金币翻倍的按钮和回基地时的插屏就会自动出现；没登记时界面上没有任何广告入口。统计同理，用 `useTrack()` 登记上报函数。
+
+```ts
+useAds({ get ready() { return sdk.loaded; }, reward: spot => sdk.playRewarded(spot), inter: () => sdk.playInterstitial() });
+useTrack((name, data) => sdk.report(name, data));
 ```
 
 ## 部署
