@@ -1,0 +1,193 @@
+# 微信小游戏版方案
+
+规则和接口核对于 2026-12-22，均以微信官方文档为准，链接在文末。示意数值来自本项目的平衡测试。
+
+**进度（2026-12-22）**：第一版功能（界面、存档、本周战区、好友榜、群榜、战书、援军、战报、技能升级、每日任务、广告位、更新提示、报错日志）已写完，在模拟的微信环境里逐项测过；主流程也在微信开发者工具里跑通，没有报错。好友榜、分享、隐私授权要在手机上验证。
+
+## 1. 能做和不能做
+
+| 问题 | 结论 |
+| --- | --- |
+| 能拿到完整微信好友列表吗 | 不能。只能拿到**也玩过本游戏**的好友（头像、昵称、托管分数），需用户授权 |
+| 好友数据能存到自己服务器吗 | 不能。只能在“开放数据域”里画到画布上，主程序读不到；运营规范也禁止收集关系链 |
+| 能推荐还没玩的好友吗 | 能，`wx.getPotentialFriendList` 每次最多 5 个 |
+| 能做群排行吗 | 能，但只有从该群的分享卡片点进来时才能拿到该群数据 |
+| 分享能给奖励吗 | 分享到好友或群可以，条件见第 4 节；分享到朋友圈给奖励违规 |
+| 个人能上架并接广告吗 | 能。个人主体不能选文化互动、角色、牌类，本游戏已选“动作游戏”；不能做充值 |
+| 帧率 | 平台上限 60（`wx.setPreferredFramesPerSecond` 有效范围 1–60），做不到网页版的 120 |
+| 震动 | `wx.vibrateShort` 有轻、中、重三档，iPhone 7 以上和安卓都生效，比网页版好 |
+
+## 2. 目录与共用
+
+```
+GateLegion/
+  src/                共用：data.ts sim.ts bot.ts game.ts view/*
+  src/platform/       新增：读文件、存档、声音、震动、画布，网页和微信各一份实现
+  src/ui.ts styles.css 只给网页用
+  public/assets/      共用资源的唯一来源
+  wechat/
+    game.json project.config.json
+    src/main.ts       入口
+    src/ui/           用画布重画的界面
+    src/social.ts     分享、战书、援军
+    src/config.ts     运营配置：广告位 ID、统计和日志开关，以后接东西先看这里
+    src/ads.ts        广告
+    src/ops.ts        报错日志、事件上报、新版本提示
+    assets/           标题图和三张战斗画面（分享图用）
+    open-data/        排行榜，运行在微信的隔离环境
+    build.mjs         打包，并把资源转成微信允许的格式
+```
+
+- 玩法、数值、怪物、画面代码共用，改一次两边生效。
+- 界面必须重写：小游戏没有网页元素和 CSS。
+- 微信允许上传的文件类型不含 `.webp`、`.vat`、`.woff2`，打包时分别转成 jpg/png、`.bin`、`.ttf`。
+- 实测体积：主包 1.96 MB，公共资源 4.66，三个战区 1.72 / 1.06 / 1.70，首领 2.83，音乐 3.11，合计 17.05 MB。上限是总包 30 MB、主包 4 MB，所以**资源全放包里，不需要另配下载服务器和已备案域名**。首次进入要下载主包、公共资源和当前战区，约 8 MB，其余在后台下载。
+- 打包：`node wechat/build.mjs`，产物在 `wechat/dist`，用微信开发者工具打开这个目录。`--bench` 打出的是性能测试版，不能发布。
+
+## 3. 排行：本周战区
+
+不拿无尽模式直接做排行：无尽比的是养成和耗时。模拟玩家没养成时约 1.5 分钟，养成 6 级后约 8 分钟。
+
+- 每周一张固定地图，所有人同样 5 人开局、同样的步枪，养成和广告加成都不生效。
+- 限时 3 分钟，按得分排名；撑到最后，每个幸存士兵再加 100 分。
+- 每周的图先用模拟玩家筛过：1288 张候选图，新手、普通、高手各跑 13 局，从合格的里选出 52 张，写在 `src/weekly.ts`，够用一年。筛选脚本是 `tools/week-seeds.ts`。
+- 合格图的得分中位数：新手约 2.6 万，普通约 3.7 万，高手约 6.5 万。撑满 3 分钟的比例是 14% / 35% / 74%。
+- 榜单分“好友”和“本群”。点“开启好友榜”时才请求授权，拒绝也能照常玩。
+- 榜单由开放数据域直接画在屏幕上（`screenCanvas` 模式），需要基础库 3.6.6 以上；更旧的微信显示“更新微信后就能看到”。
+- 可选：后台“微信排行榜配置”里新建一个排行榜，key 填 `week`，按周刷新。
+- 用户可订阅“排行超越提醒”：只需同意一次，之后每天第一次被好友超过时由微信通知。不能用奖励换订阅。
+- 全服榜放到第二版：分数由手机上报，容易作假，需要服务器用操作记录重算核对。
+
+## 4. 分享裂变
+
+官方规则：分享到好友或群可以有奖励，但对方要真正参与，奖励要确定且当场到账，规则写清楚，连同发起人不超过 5 人。禁止分享后才能继续、红点或动效暗示分享、分享得抽奖、分享朋友圈得奖励。
+
+| 玩法 | 流程 | 奖励 | 版本 |
+| --- | --- | --- | --- |
+| 下战书 | 打完本周战区后发卡片到好友或群；对方点开直接进同一张图，打完当场显示胜负，可回发 | 无，靠胜负心 | 一 |
+| 召集援军 | 发邀请卡片；对方进来打完一局立即到账，再点“回信报到”把回执发回来，发起人点开到账 | 双方各 300 金币，每天最多 4 位好友，回执两天内有效 | 一 |
+| 群榜 | 卡片发到群里，从卡片进来就看到本群排名 | 无 | 一 |
+| 战报海报 | 一张图，含分数，可保存、发好友或朋友圈；正式发布后可以加小程序码 | 无 | 一 |
+| 官方擂台赛 | 微信自带的挑战组件，有服务通知和群内实时进度 | 道具礼包 | 二 |
+| 官方邀请有礼 | 微信自带的拉新活动，后台配置即可 | 道具礼包 | 二 |
+
+第二版的两个组件通过“礼包系统”发奖，需要服务器接收发货通知；擂台赛还要求微信 8.0.68 以上。
+
+- 分享图都用真实战斗画面：闸门、虫潮和我方军团在同一张图里，文字只压在最下面。默认卡片是 `ui/share.jpg`；战书、支援、回信和战报由手机当场合成。换图时替换 `wechat/assets/battle1.jpg` 到 `battle3.jpg`（5:4），再重新打包。
+
+召集援军原计划用关系链互动数据自动给发起人发奖。核对文档后不可行：`wx.getUserInteractiveStorage` 返回的是加密数据，要用服务器解密。没有服务器时改成“对方回信”，发起人靠回执领奖。以后有了服务器可以改成自动到账。
+
+## 5. 广告
+
+| 位置 | 用户得到 | 限制 |
+| --- | --- | --- |
+| 阵亡复活 | 补回兵力峰值的 50%，3 秒无敌，清空近身敌人 | 每局 1 次 |
+| 通关翻倍 | 本局金币再得一份 | 每天 5 次 |
+| 战前补给 | 开局技能满能量 | 每局 1 次，与复活二选一 |
+| 武器试用 | 用一局未解锁的武器 | 每天 2 次 |
+| 每日补给箱 | 300 金币，第一箱免费，之后看广告 | 每天 3 箱 |
+
+- 插屏广告只在从结算回基地时出现，新玩家前 3 局不出，两次至少隔 3 分钟。
+- 不放横幅广告：会挡住战场。
+- 本周战区里没有任何广告加成。
+- 广告位 ID 填在 `wechat/src/config.ts`，插屏频次也在那里改。没填时所有广告按钮都不显示。
+- 界面只调用 `src/services.ts`，换广告渠道时只改 `wechat/src/ads.ts`。
+- 广告没加载好就不显示按钮。只有完整看完（`isEnded` 为真）才发奖励。
+- 广告按钮不挡“下一关”等主按钮，也不移动位置；诱导误点会被处罚。
+
+### 数值依据
+
+用模拟的普通玩家跑 15 关、每关 24 局（共 360 局）：
+
+| 方案 | 胜率 |
+| --- | --- |
+| 不看广告 | 62% |
+| 复活补 30% / 50% / 70% 兵力 | 68% / 70% / 76% |
+| 开局满能量 | 65% |
+
+复活补 50% 时，136 次复活有 29 次翻盘（21%）。
+
+金币：重复通关每局约 250–700，15 关首通合计约 13,000，每日任务一天 800；天赋全满需 65,150，三个技能全满需 15,570，武器全买需 9,000。广告能明显加快成长，但买不穿。
+
+### 数据统计
+
+事件都已埋好：开局、结算、升级、购买、领奖、分享、从卡片进入、广告展示和看完。默认不上报。要用时先在后台“数据分析”里建同名事件（名字见 `src/services.ts` 的 `Track`），再把 `wechat/src/config.ts` 的 `report` 改成 `true`，并在隐私保护指引里补上“操作日志”。
+
+### 开通条件
+
+满足一条即可：累计独立访客超过 500；或开通游戏圈、产生有效活跃并发 5 篇官方帖。上线当天没有广告，按钮默认隐藏，开通后打开。
+普通小游戏的广告分成为 50%（来自腾讯广告 2024 年培训材料，以后台为准）。
+
+## 6. 上架流程
+
+微信里的名称是“万兵过境”，个人主体，上架地区为中国大陆。顺序以小程序后台“备案与发布流程指引”页为准（2026-12-22 查看，状态更新到 2026-12-23）。各表单的选项和文案见 [wechat-filing.md](wechat-filing.md)：
+
+| 顺序 | 事项 | 官方给的时间 | 状态 |
+| --- | --- | --- | --- |
+| 1 | 名称、简称、头像、介绍、类目（游戏 > 动作游戏） | – | 已完成 |
+| 2 | 资质提交，选“不需要开通虚拟支付” | 约 1 个工作日 | 已填好，等开发者本人确认《自审自查声明》后提交 |
+| 2 | 小游戏备案（平台初审 + 主管部门审核），可与资质提交同时进行 | 平台 1–2 个工作日，主管部门 10–20 个工作日 | 2026-12-23 已提交，平台审核中 |
+| 2 | 微信认证（个人），要付审核费，不通过也不退 | 1–3 个工作日 | 2026-12-22 已提交，审核中，审核公司会打电话核实 |
+| 3 | 小程序备案，须等上面三项完成 | 3–10 个工作日 | 未开始 |
+| 4 | 适龄提示（16+） | 约 2 个工作日 | 2026-12-23 已提交，审核中 |
+| 4 | 隐私保护指引 | 未写时长 | 已验证，等开发者给出要公开的联系方式后提交 |
+| 4 | 版本提审 | 未写时长 | 未开始，须等两个备案完成 |
+
+- **不做微信认证就不能分享、不能被搜到**，排行和裂变都依赖它，所以必须做。
+- **备案完成前不要改名或换主体**，否则两个备案都要重来。
+- 名称不含英文或“软件”字样，这一条上不需要软件著作权证书。标题图要换成中文“万兵过境”。
+- 实名认证和防沉迷由微信平台统一处理，不开虚拟支付的游戏不用自己接入（https://developers.weixin.qq.com/minigame/introduction/guide/zxbsm.html）。
+- 小游戏备案的运行方式选“联网”。选“单机”要签承诺函，保证现在和以后都不处理用户信息，而好友榜要用微信朋友关系。
+- 备案最慢，可以和开发同时进行。
+- 隐私保护指引选“处理了用户信息”，第一版只声明一项：微信朋友关系（好友榜和群榜）。海报走 `wx.showShareImageMenu`，由微信自己的面板保存，不需要相册权限。没声明的接口调用会直接报错（112、1025、1026）。
+- 后台的“隐私授权弹窗”组件开启后无法关闭，不开；游戏内自己做弹窗（`wx.onNeedPrivacyAuthorization`）。
+
+## 7. 开发顺序
+
+1. 真机验证：把战斗画面搬进微信，在一台 iPhone 和一台安卓上跑通。官方文档写明 iOS 高性能模式下大批量实例化绘制可能闪烁或消失，而本游戏的士兵和怪物全靠它，**这一步不过，后面都不做**。
+2. 重画界面，接上存档、声音、震动。
+3. 本周战区、好友榜、群榜、下战书、召集援军、海报。
+4. 广告位（未开通前隐藏）。
+5. 体验版试玩、调整、提审。
+6. 第二版：服务器、擂台赛、邀请有礼、全服榜、云存档。
+
+### iOS 优化能力取舍
+
+| 能力 | 用不用 | 原因 |
+| --- | --- | --- |
+| 高性能模式、高性能+ | 用，2026-12-22 已在后台开通，`game.json` 已配置 | 官方对非 Unity / Cocos / Laya 引擎的说法是“充分验证后发布”，所以要真机测 |
+| ASTC 压缩贴图 | 不做 | 显存能省，但 ASTC 文件比 jpg 大得多：全部贴图按 6x6 约 47 MB，超过 30 MB 总包上限；只换公共资源也会让首次下载从约 8 MB 变成约 14 MB |
+| 降低显存 | 已做 | 材质通道和大片纯色的自发光贴图减半，换战区时释放上一个战区。贴图显存从三个战区都加载后的约 421 MB，降到最多约 205 MB（按尺寸计算） |
+| 战区切换不卡 | 已做 | 无尽模式换战区时贴图提前一帧传一张。电脑上测，切换那一帧约 18 毫秒 |
+| 温控模式 | 做成设置里的“省电模式”，默认关 | 省电 10–20%，但算力降到约 60%，卡顿会略增；需接官方插件，改动后重启生效 |
+| iOS Metal | 用不了 | 只给编译成 WebAssembly 的原生引擎（团结、Cocos C++、UE），本游戏是 JS + three.js |
+| WebGPU | 暂不用 | 官方写明 iOS 上还不稳定；着色器要用 WGSL 重写；它主要省绘制提交开销，本游戏每帧只有约 50 次绘制，收益小 |
+
+## 8. 官方来源
+
+- 关系链数据 https://developers.weixin.qq.com/minigame/dev/guide/open-ability/open-data.html
+- 开放数据域 https://developers.weixin.qq.com/minigame/dev/guide/open-ability/opendata/basic.html
+- 关系链互动数据 https://developers.weixin.qq.com/minigame/dev/guide/open-ability/interactive-data.html
+- 定向分享 https://developers.weixin.qq.com/minigame/dev/guide/open-ability/share-to-specific-friend.html
+- 关系链互动提醒 https://developers.weixin.qq.com/minigame/dev/guide/open-ability/subscribe-system-message.html
+- 擂台赛 https://developers.weixin.qq.com/minigame/dev/guide/open-ability/tournament.html
+- 邀请有礼 https://developers.weixin.qq.com/minigame/introduction/commercialization/special-abilities/Invitation_Reward.html
+- 礼包系统 https://developers.weixin.qq.com/minigame/dev/guide/open-ability/game-gift.html
+- 运营规范（分享见 2.5.1，广告见 3.2.10）https://developers.weixin.qq.com/minigame/product/
+- 广告开通条件 https://developers.weixin.qq.com/minigame/dev/guide/open-ability/ad/ad.html
+- 激励视频 https://developers.weixin.qq.com/minigame/introduction/commercialization/ad/rewarded-video-ad.html
+- 广告分成（2024 培训材料）https://training.tencentads.com/uploads/202406/p3QdnttL_FhMfKa.pdf
+- 代码包限制 https://developers.weixin.qq.com/minigame/dev/guide/base-ability/code-package.html
+- 帧率 https://developers.weixin.qq.com/minigame/dev/api/render/frame/wx.setPreferredFramesPerSecond.html
+- WebGL2 已知问题 https://developers.weixin.qq.com/minigame/dev/guide/game-engine/unity-webgl-transform/Design/WebGL2.html
+- 资质审核 https://developers.weixin.qq.com/minigame/introduction/guide/zzsh-iaa.html
+- 备案时长 https://developers.weixin.qq.com/minigame/introduction/guide/xcxba.html
+- 类目 https://developers.weixin.qq.com/minigame/introduction/guide/type.html
+- 微信认证的权益 https://kf.qq.com/faq/170109quaQbu170109AJnArI.html
+- 个人微信认证流程 https://kf.qq.com/faq/231114eyInYR23111463uqeM.html
+- 隐私合规 https://developers.weixin.qq.com/minigame/introduction/guide/privacy.html
+- 高性能模式 https://developers.weixin.qq.com/minigame/dev/guide/performance/perf-high-performance.html
+- 高性能+ https://developers.weixin.qq.com/minigame/dev/guide/performance/perf-high-performance-plus.html
+- iOS Metal https://developers.weixin.qq.com/minigame/dev/guide/performance/perf-ios-metal.html
+- 温控模式 https://developers.weixin.qq.com/minigame/dev/guide/performance/power-saving-mode.html
+- WebGPU https://developers.weixin.qq.com/minigame/dev/guide/performance/WebGPU.html

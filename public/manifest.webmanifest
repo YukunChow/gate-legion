@@ -1,0 +1,16 @@
+{
+  "name": "Gate Legion",
+  "short_name": "Gate Legion",
+  "description": "带领你的军团穿过闸门，碾碎机械虫潮。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "categories": ["games"],
+  "icons": [
+    { "src": "/assets/ui/icon.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/assets/ui/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
