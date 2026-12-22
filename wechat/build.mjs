@@ -42,7 +42,7 @@ for (const p of await readdir(path.join(OUT, 'pk'))) for (const f of await readd
 const UI = path.join(OUT, 'ui'); await rm(UI, { recursive: true, force: true }); await mkdir(UI, { recursive: true }); let uiSize = 0;
 const ui = async (name, img) => { const b = await img.toBuffer(); uiSize += b.length; await writeFile(path.join(UI, name), b); }, src = f => path.join(SRC, 'ui', f), png = i => i.png({ palette: true, quality: 88, effort: 10 }), jq = i => i.removeAlpha().jpeg({ quality: 82, mozjpeg: true });
 await ui('logo.png', png(sharp(path.join(ROOT, 'wechat/assets/logo.png')))); await ui('cover.jpg', jq(sharp(src('cover.webp')))); for (const z of [1, 2, 3]) await ui(`zone${z}.jpg`, jq(sharp(src(`zone${z}.webp`))));
-for (const f of await readdir(path.join(SRC, 'ui'))) if (/^(bs|ic)_/.test(f)) await ui(f.replace('.webp', '.png'), png(sharp(src(f))));
+for (const f of await readdir(path.join(SRC, 'ui'))) if (/^(bs|ic|foe)_/.test(f) && !/^foe_(ant|crawler)\./.test(f)) await ui(f.replace('.webp', '.png'), png(sharp(src(f))));
 { // 分享图用真实战斗画面：battle1-3 给战书、支援和战报打底，share 是默认卡片（5:4）
   const bt = z => sharp(path.join(ROOT, `wechat/assets/battle${z}.jpg`)).resize(750, 600); for (const z of [1, 2, 3]) await ui(`battle${z}.jpg`, jq(bt(z)));
   const shade = Buffer.from('<svg width="750" height="600"><defs><radialGradient id="g" cx="0" cy="0" r="1"><stop offset="0" stop-color="#050912" stop-opacity=".8"/><stop offset=".5" stop-color="#050912" stop-opacity="0"/></radialGradient></defs><rect width="750" height="600" fill="url(#g)"/></svg>');

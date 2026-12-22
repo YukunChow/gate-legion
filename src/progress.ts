@@ -1,5 +1,5 @@
 // ============ 局外进度：编号、奖励、战功、购买、结算。网页和微信的界面共用 ============
-import { save, persist, rollDay } from './store'; import { track } from './services'; import { TALENTS, talentCost, skillCost, SKILL_MAX, SKILL_UP, WEAPON_PRICE, STAGES, type Level, type WeaponId, type SkillId } from './data'; import type { Sim } from './sim';
+import { save, persist, rollDay } from './store'; import { track } from './services'; import { TALENTS, talentCost, skillCost, SKILL_MAX, SKILL_UP, WEAPON_PRICE, STAGES, FOES, CRAWLER, ANT, BOSS, type Level, type WeaponId, type SkillId } from './data'; import type { Sim } from './sim';
 export const fmt = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e5 ? (n / 1e3).toFixed(0) + 'K' : String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ','), short = (n: number) => n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : fmt(n), clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 export const zoneOf = (s: number) => Math.min(3, Math.floor((s - 1) / 5) + 1), code = (s: number) => `${zoneOf(s)}-${(s - 1) % 5 + 1}`, reward = (s: number) => 260 + s * 60;
 export const cleared = () => Object.keys(save.stars).length, starSum = () => Object.values(save.stars).reduce((a, b) => a + b, 0);
@@ -21,7 +21,10 @@ export const isClaimed = (m: Merit) => (DAILY.includes(m) ? save.day.got : save.
 /** 能领的、没做完的、领过的 */
 export const sorted = (a: Merit[]) => { const w = (m: Merit) => isClaimed(m) ? 2 : m.cur() >= m.goal ? 0 : 1; return [...a].sort((x, y) => w(x) - w(y)); };
 export const DOUBLE_MAX = 5;
-export const TIPS = ['闸门可以用子弹充能，站到想要的那一侧持续射击，数字会涨。', '红色闸门打到正数就能逆转成增援。', '首领出招前地面会亮红区，先躲开再输出。', '打爆橙色炸药桶，可以连锁清掉半条路。', '能量攒满别留着，虫潮贴脸时放技能最划算。', '兵力就是火力：人越多，弹幕越密，伤害也越高。', '技能可以在军械库升级，升到 Lv.4 会多出新效果。'];
+export const TIPS = ['闸门可以用子弹充能，站到想要的那一侧持续射击，数字会涨。', '红色闸门打到正数就能逆转成增援。', '首领出招前地面会亮红区，先躲开再输出。', '打爆橙色炸药桶，可以连锁清掉半条路。', '能量攒满别留着，虫潮贴脸时放技能最划算。', '兵力就是火力：人越多，弹幕越密，伤害也越高。', '技能可以在军械库升级，升到 Lv.4 会多出新效果。', '捡到任何武器都会升一级，Lv.3 和 Lv.5 各解锁一个特效。', '盾卫只挡正面的子弹，榴弹爆炸和电弧能绕过去，磁轨直接穿透。', '督战之眼一倒，被红线连着的怪会全部瘫痪。', '冲角兽冲锋时会把自己的小怪一起撞飞，让开就好。'];
+/** 需要弹介绍的怪：开局就满地跑的不用 */
+export const intro = (k: number) => k !== CRAWLER && k !== ANT && k !== BOSS && !save.met.includes(FOES[k].id);
+export const markMet = (k: number) => { save.met.push(FOES[k].id); persist(); };
 
 export const canUpgrade = () => TALENTS.some(t => save.tal[t.id] < t.max && save.coins >= talentCost(t, save.tal[t.id])) || save.skl[save.skill] < SKILL_MAX && save.coins >= skillCost(save.skl[save.skill]), canClaim = () => [...DAILY, ...MERITS].some(m => m.cur() >= m.goal && !isClaimed(m));
 /** 花钱 / 领钱操作，成功返回 true 并已存档 */
@@ -38,5 +41,5 @@ export function settle(s: Sim, lv: Level, win: boolean): Result {
   const star = win ? 1 + +(s.men >= s.maxMen * 0.35) + +(s.men >= s.maxMen * 0.6) : 0; let coin = Math.round(s.kills * 0.12), rec = false; count(s, lv, win);
   if (lv.endless) { coin = Math.round(s.kills * 0.2 + s.bosses * 220); const b = save.best; rec = !b || s.score > b.score; save.best = { score: Math.max(b?.score ?? 0, s.score), kills: Math.max(b?.kills ?? 0, s.kills), bosses: Math.max(b?.bosses ?? 0, s.bosses), time: Math.max(b?.time ?? 0, s.time) }; }
   else if (win) { coin += Math.round(reward(lv.stage) * (save.stars[lv.stage] ? 0.45 : 1) * (0.8 + star * 0.1)); save.stars[lv.stage] = Math.max(save.stars[lv.stage] ?? 0, star); if (save.stage === lv.stage) save.stage = Math.min(STAGES, lv.stage + 1); }
-  save.coins += coin; persist(); return { coin, star, rec };
+  coin += s.loot; save.coins += coin; persist(); return { coin, star, rec };
 }
