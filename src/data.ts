@@ -52,7 +52,7 @@ export const SKILLS: Record<SkillId, { id: SkillId; name: string; desc: string; 
   overdrive: { id: 'overdrive', name: '军团过载', desc: '全军射速变成三倍，射程变远，子弹贯穿成排目标。', dur: 7, css: '#ff5a8a' },
 };
 /** 版本号，显示在设置页，发版时改 */
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 export const SKILL_IDS = Object.keys(SKILLS) as SkillId[];
 
 // 技能等级：l 从 0 起，界面显示 Lv.(l+1)。升到 Lv.4 多一个看得见的新效果
@@ -71,6 +71,27 @@ export const SKILL_UP: Record<SkillId, { stat: (l: number) => string; perk: stri
 };
 export const skillCost = (l: number) => Math.round(300 * Math.pow(1.65, l) / 10) * 10;
 
+// ---------------------------------------------------------------- 战术模块：只在无尽模式出现，开局和每击破一个首领后三选一，只管这一局
+export type PerkId = 'burst' | 'pierce' | 'frenzy' | 'levy' | 'ward' | 'plate' | 'core' | 'hunter' | 'gate' | 'bounty';
+export const PERK_MAX = 3;
+/** n：1–3 级的数值；desc 用 {} 代入 */
+export interface Perk { id: PerkId; name: string; icon: string; css: string; n: [number, number, number]; desc: string }
+export const PERKS: Record<PerkId, Perk> = {
+  burst:  { id: 'burst',  name: '连锁爆破', icon: 'atk',       css: '#ff7a2a', n: [12, 19, 26], desc: '击毁敌人 {}% 几率爆炸，波及周围' },
+  pierce: { id: 'pierce', name: '贯穿弹芯', icon: 'next',      css: '#ffb02e', n: [1, 2, 3],    desc: '每颗子弹多贯穿 {} 个敌人' },
+  frenzy: { id: 'frenzy', name: '杀戮狂热', icon: 'rate',      css: '#ff5a8a', n: [24, 42, 60], desc: '连杀越高射速越快，封顶 +{}%' },
+  levy:   { id: 'levy',   name: '战地征召', icon: 'squad',     css: '#6fe39a', n: [50, 34, 25], desc: '每击毁 {} 个敌人，补充 1 名士兵' },
+  ward:   { id: 'ward',   name: '应急护盾', icon: 'aegis',     css: '#4fe0ff', n: [12, 8, 5],   desc: '每 {} 秒自动挡下一次减员' },
+  plate:  { id: 'plate',  name: '反应装甲', icon: 'armor',     css: '#8fb4e6', n: [12, 21, 30], desc: '受击时多 {}% 几率不减员' },
+  core:   { id: 'core',   name: '速充核心', icon: 'energy',    css: '#b98aff', n: [35, 70, 110], desc: '技能充能速度 +{}%' },
+  hunter: { id: 'hunter', name: '猎首协议', icon: 'skull',     css: '#ff5a4d', n: [30, 55, 80], desc: '对首领和重型怪伤害 +{}%' },
+  gate:   { id: 'gate',   name: '闸门超频', icon: 'gate',      css: '#4fd8ff', n: [60, 120, 180], desc: '射击闸门的充能效率 +{}%' },
+  bounty: { id: 'bounty', name: '赏金契约', icon: 'coin',      css: '#ffd23a', n: [40, 80, 120], desc: '本局结算金币 +{}%' },
+};
+export const PERK_IDS = Object.keys(PERKS) as PerkId[];
+/** 选下之后的说明；l 是选完后的等级 1–3 */
+export const perkDesc = (id: PerkId, l: number) => PERKS[id].desc.replace('{}', String(PERKS[id].n[l - 1]));
+
 export type BossId = 'siege' | 'executioner' | 'overseer' | 'warlord';
 export const BOSSES: Record<BossId, { id: BossId; name: string; title: string; scale: number; fly: number; moves: string[]; anim: Record<string, string> }> = {
   siege:       { id: 'siege',       name: '碎城者', title: '攻城甲兽 · 首领', scale: 1,    fly: 0,   moves: ['dash', 'mortar', 'swarm'],  anim: { idle: 'Idle', walk: 'Walk', attack: 'Attack', hit: 'Hit', die: 'TurnOff', cast: 'AttackAuto' } },
@@ -78,6 +99,13 @@ export const BOSSES: Record<BossId, { id: BossId; name: string; title: string; s
   overseer:    { id: 'overseer',    name: '天眼主宰', title: '蜂群中枢 · 首领', scale: 1,  fly: 3.4, moves: ['lanes', 'drones', 'sweep'],  anim: { idle: 'Idle', walk: 'Look', attack: 'Attack', hit: 'Hit', die: 'Hit', cast: 'Charging' } },
   warlord:     { id: 'warlord',     name: '赤潮军阀', title: '战争机甲 · 首领', scale: 0.92, fly: 0, moves: ['mortar', 'dash', 'sweep', 'swarm'], anim: { idle: 'Idle', walk: 'Walk', attack: 'Punch', hit: 'HitRecieve_1', die: 'Death', cast: 'Shoot' } },
 };
+
+// ---------------------------------------------------------------- 首领战补给
+/** 每场首领战最多三次：先空投二选一，再跑出一只掘金虫，最后再空投一次。越往后给得越少、补给舱越硬 */
+export const SUPPLY = { /** 首领出场后第几秒 */ at: [7, 20, 35], /** 补给舱停留几秒，没打开就飞走 */ stay: 9, /** 补给舱离队伍多远、偏离中线多少 */ o: 11, x: 2.75, /** 援兵占兵力峰值的比例，按战区 */ men: [0.2, 0.18, 0.16], /** 补给舱血量，按全军几秒的火力算 */ hp: [1.1, 1.35, 1.6], energy: 70 };
+export type PodId = WeaponId | 'men' | 'tier' | 'energy';
+/** 补给舱的名字和颜色 */
+export const podLook = (id: PodId) => id === 'men' ? { name: '空降增援', css: '#4fc8ff', color: 0x4fc8ff } : id === 'tier' ? { name: '武器升级', css: '#ffb02e', color: 0xffb02e } : id === 'energy' ? { name: '技能充能', css: '#b98aff', color: 0xb98aff } : WEAPONS[id];
 
 export const ZONES = [
   { id: 1, name: '天穹大桥', sub: 'SKYBRIDGE', desc: '跨海城区的唯一通道，虫群先锋已经登桥。' },
@@ -139,9 +167,9 @@ const power = (e: Est) => e.n * BASE_DPS * e.atk * e.rate * (1 + (e.shots - 1) *
 
 const BOSS_ORDER: BossId[] = ['siege', 'executioner', 'siege', 'warlord', 'siege', 'executioner', 'overseer', 'warlord', 'siege', 'executioner', 'overseer', 'executioner', 'warlord', 'siege', 'overseer'];
 
-/** 每关的 [地图种子, 难度系数]，由 tools/stage-seeds.ts 按目标胜率曲线调出来 */
-export const TUNE: Record<number, [number, number]> = {
-  1: [1102, 1], 2: [2119, 1], 3: [3110, 0.863], 4: [4106, 1.45], 5: [5104, 1], 6: [6111, 0.897], 7: [7102, 1.492], 8: [8102, 1.85], 9: [9100, 1.594], 10: [10100, 1.393], 11: [11117, 1.15], 12: [12108, 1.7], 13: [13132, 1.75], 14: [14103, 2.138], 15: [15110, 2.1],
+/** 每关的 [地图种子, 难度系数, 首领血量系数]。前两个由 tools/stage-seeds.ts 按目标胜率曲线调出来；第三个让首领战时长逐关递增（约 20 → 45 秒） */
+export const TUNE: Record<number, [number, number, number?]> = {
+  1: [1102, 1], 2: [2119, 1, 1.15], 3: [3110, 0.863, 1.1], 4: [4106, 1.45, 1.1], 5: [5104, 1, 1.3], 6: [6111, 0.897, 1.1], 7: [7102, 1.492, 1.15], 8: [8102, 1.85], 9: [9100, 1.594, 1.1], 10: [10100, 1.393, 1.1], 11: [11117, 1.15, 1.5], 12: [12108, 1.7, 1.3], 13: [13132, 1.55, 0.95], 14: [14103, 2.3, 0.88], 15: [15110, 2.1, 0.84],
 };
 /** 每关的主要敌情：[地图页提示, 主角怪]。新怪逐关解锁，解锁那关就是主角 */
 const THREAT: [string, number][] = [['虫潮主力', ANT], ['攻城甲兽', BRUTE], ['无人机群', DRONE], ['盾卫推进', GUARD], ['全线压境', GUARD], ['炮火封锁', MORTAR], ['自爆虫群', BLASTER], ['母巢孵化', BROOD], ['铁壁甲阵', GUARD], ['全线压境', MORTAR], ['冲角突袭', RAM], ['炮火蚁潮', MORTAR], ['督战虫群', EYE], ['重装突击', RAM], ['全线压境', EYE]];
@@ -202,7 +230,7 @@ export function makeLevel(stage: number, meta: { men: number; atk: number; rate:
   wave('h', 'tide', 170 + k * 7, 8.8, { brutes: 3 + Math.floor(k / 4), mix: [0.085, 0], ants: ants(48), sp: sp([lead, lead === EYE || k < 6 ? 1 : 2], [side(), k > 9 ? 1 : 0]) }); d += 44;
   if (k > 3 && k % 2 === 0) gate({ k: 'pct', v: -30 }, { k: 'atk', v: -25 }); else gate({ k: 'men', v: men(0.35) }, { k: 'shots', v: 1, cost: { k: 'pct', v: -20 } }); d += 48;
   const boss = bossOf(stage);
-  ev.push({ d, t: 'boss', id: boss, hp: power(e) * (8.5 + k * 0.35) * (0.72 + diff * 0.34) * 1.42 });
+  ev.push({ d, t: 'boss', id: boss, hp: power(e) * (8.5 + k * 0.35) * (0.72 + diff * 0.34) * 1.42 * (TUNE[stage]?.[2] ?? 1) });
   ev.sort((a, b) => a.d - b.d);
   return { stage, zone, name: `${zone}-${(stage - 1) % 5 + 1}`, length: d, events: ev, boss, endless: false, seed };
 }
@@ -210,7 +238,7 @@ export function makeLevel(stage: number, meta: { men: number; atk: number; rate:
 /** 无尽模式：每一段独立生成，段末首领 */
 export function endlessSegment(seg: number, startD: number, est: Omit<Est, 'w'>, seed: number): { events: Ev[]; end: number; boss: BossId } {
   const r = rng(seed + seg * 977), pick = <T,>(a: T[]) => a[Math.floor(r() * a.length)]; const ev: Ev[] = []; let d = startD + 30;
-  const e: Est = { ...est, w: 1.15 }, diff = 0.42 + seg * 0.85 + seg * seg * 0.2; const forms: Form[] = ['block', 'wedge', 'columns', 'stream', 'flanks'];
+  const e: Est = { ...est, w: 1.15 }, diff = 0.42 + seg * 1.2 + seg * seg * 0.4 + seg ** 3 * 0.13; const forms: Form[] = ['block', 'wedge', 'columns', 'stream', 'flanks'];
   const p = () => power(e);
   // 特殊怪一段比一段多：第一段只有盾卫，第二段加炮击和母虫，之后全部登场
   const pool = seg ? seg > 1 ? SPECIAL : [GUARD, MORTAR, BROOD] : [GUARD], sp = (c: number): [number, number][] => [[pick(pool), c]], load = (a: [number, number][]) => a.reduce((t, [q, c]) => t + loadOf(q) * c, 0);

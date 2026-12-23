@@ -12,22 +12,23 @@ function measure(b: AudioBuffer): [number, number] {
 }
 class AudioBus {
   private inf: Record<string, [number, number]> = {};
-  ctx: AudioContext | null = null; private out!: GainNode; private mus!: GainNode; private buf: Record<string, AudioBuffer> = {}; private last: Record<string, number> = {}; private live = 0; private cur = ''; private node: { s: AudioBufferSourceNode; g: GainNode } | null = null; private want = ''; sfxV = 0.8; musV = 0.55; private raw: Record<string, Promise<ArrayBuffer>> = {};
+  ctx: AudioContext | null = null; private out!: GainNode; private mus!: GainNode; private buf: Record<string, AudioBuffer> = {}; private last: Record<string, number> = {}; private live = 0; private cur = ''; private node: { s: AudioBufferSourceNode; g: GainNode } | null = null; private want = ''; /** 解码后的音乐一首有三十多兆，只留正在放的 */ private song: { n: string; b: AudioBuffer } | null = null; sfxV = 0.8; musV = 0.55; private raw: Record<string, Promise<ArrayBuffer>> = {};
   /** 提前下载，等用户第一次触摸后再解码 */
-  fetch() { for (const n of NAMES) this.raw[n] = plat.read(`sfx/${n}.m4a`); }
+  fetch() { for (const n of NAMES) { const get = () => plat.read(`sfx/${n}.m4a`); (this.raw[n] = get().catch(() => new Promise(r => setTimeout(r, 4000)).then(get))).catch(() => { /* 重下一次还不行就算了 */ }); } }
   unlock() {
     if (this.ctx) { if (this.ctx.state !== 'running') void this.ctx.resume(); return; } const c = this.ctx = plat.audioContext(); if (!c) return;
     const comp = c.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.14; comp.connect(c.destination); this.out = c.createGain(); this.out.connect(comp); this.mus = c.createGain(); this.mus.connect(comp); this.vol(this.sfxV, this.musV); void c.resume();
     for (const n of NAMES) this.raw[n]?.then(b => c.decodeAudioData(b)).then(b => { this.inf[n] = measure(b); this.buf[n] = b; }).catch(() => { /* 单个音效解码失败不影响游戏 */ }); if (this.want) void this.music(this.want);
   }
-  vol(s: number, m: number) { this.sfxV = s; this.musV = m; if (this.ctx) { this.out.gain.setTargetAtTime(s, this.ctx.currentTime, 0.02); this.mus.gain.setTargetAtTime(m * 0.7, this.ctx.currentTime, 0.05); } }
+  vol(s: number, m: number) { this.sfxV = s; this.musV = m; if (this.ctx) { this.out.gain.setTargetAtTime(s, this.ctx.currentTime, 0.02); this.mus.gain.setTargetAtTime(m * 0.7, this.ctx.currentTime, 0.05); if (this.want && (m > 0) !== !!this.cur) void this.music(this.want); } }
   play(n: string, v = 1, rate = 1) {
     const c = this.ctx; if (!c || c.state !== 'running' || this.sfxV <= 0) return; const key = n; if (n === 'kill') n = 'kill' + (1 + Math.floor(Math.random() * 3)); else if (n === 'boom' && Math.random() < 0.5) n = 'boom2'; const b = this.buf[n]; if (!b) return;
     const k = CFG[n] ?? [0.6, 0.04, 0], t = c.currentTime; if (t - (this.last[key] ?? -9) < k[1]) return; if (this.live > 22 && k[0] < 0.5) return; this.last[key] = t; const s = c.createBufferSource(); s.buffer = b; s.playbackRate.value = rate * (1 + (Math.random() - 0.5) * 2 * k[2]); const g = c.createGain(); const [off, nm] = this.inf[n], len = CUT[n], vol = k[0] * v * nm; g.gain.setValueAtTime(vol, t); if (len) { g.gain.setValueAtTime(vol, t + len * 0.55); g.gain.linearRampToValueAtTime(0, t + len); } s.connect(g).connect(this.out); this.live++; s.onended = () => { this.live--; g.disconnect(); }; s.start(0, off); if (len) s.stop(t + len + 0.02);
   }
   async music(n: string) {
-    this.want = n; const c = this.ctx; if (!c || this.cur === n) return; this.cur = n; const old = this.node; this.node = null; if (old) { old.g.gain.setTargetAtTime(0, c.currentTime, 0.35); old.s.stop(c.currentTime + 1.6); } if (!n) return;
-    try { const k = 'm_' + n; if (!this.buf[k]) { const b = await c.decodeAudioData(await plat.read(`music/${n}.m4a`)); this.inf[k] = [0, measure(b)[1]]; this.buf[k] = b; } if (this.cur !== n) return; const s = c.createBufferSource(); s.buffer = this.buf[k]; s.loop = true; const g = c.createGain(); g.gain.value = 0; g.gain.setTargetAtTime(Math.min(1.4, this.inf[k][1] * 1.15), c.currentTime, 0.5); s.connect(g).connect(this.mus); s.start(); this.node = { s, g }; } catch { this.cur = ''; }
+    this.want = n; const c = this.ctx; if (this.musV <= 0) n = ''; if (!c || this.cur === n) return; this.cur = n; // 音乐关掉时不解码
+    const old = this.node; this.node = null; if (old) { old.g.gain.setTargetAtTime(0, c.currentTime, 0.35); old.s.stop(c.currentTime + 1.6); } if (this.song?.n !== n) this.song = null; if (!n) return;
+    try { const k = 'm_' + n, b = this.song?.b ?? await c.decodeAudioData(await plat.read(`music/${n}.m4a`)); this.inf[k] ??= [0, measure(b)[1]]; if (this.cur !== n) return; this.song = { n, b }; const s = c.createBufferSource(); s.buffer = b; s.loop = true; const g = c.createGain(); g.gain.value = 0; g.gain.setTargetAtTime(Math.min(1.4, this.inf[k][1] * 1.15), c.currentTime, 0.5); s.connect(g).connect(this.mus); s.start(); this.node = { s, g }; } catch { if (this.cur === n) this.cur = ''; }
   }
   duck(on: boolean) { if (this.ctx) this.mus.gain.setTargetAtTime(this.musV * (on ? 0.25 : 0.7), this.ctx.currentTime, 0.1); }
   suspend(on: boolean) { if (this.ctx) void (on ? this.ctx.suspend() : this.ctx.resume()); }

@@ -13,6 +13,8 @@ export class Post {
       void main(){ vec3 c=clamp(texture2D(t,u).rgb,vec3(0.),vec3(40.))+texture2D(b,u).rgb*.36; c*=expo*tint; float l=dot(c,vec3(.2126,.7152,.0722)); c=mix(vec3(l),c,sat); c=aces(c*.82); vec2 q=u-.5; float v=dot(q*vec2(1.,.82),q); c*=1.-v*.62; c=mix(c,vec3(.62,.02,.01),clamp(hurt*smoothstep(.12,.42,v),0.,.6)); c+=flash; c=pow(max(c,0.),vec3(1./2.2)); gl_FragColor=vec4(c,1.); }` });
     this.q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.fin); this.q.frustumCulled = false; this.sc.add(this.q);
   }
+  /** 换到省电画质时要手动释放：这些画布在高清屏上有两百多兆 */
+  dispose() { this.rt.dispose(); for (const l of this.lv) l.dispose(); for (const m of [this.down, this.up, this.fin]) m.dispose(); this.q.geometry.dispose(); }
   grade(tint: number, expo: number, sat: number) { (this.fin.uniforms.tint.value as THREE.Color).setHex(tint, THREE.LinearSRGBColorSpace); this.fin.uniforms.expo.value = expo; this.fin.uniforms.sat.value = sat; }
   size(w: number, h: number) { this.rt.setSize(w, h); let a = w, b = h; for (const l of this.lv) { a = Math.max(2, a >> 1); b = Math.max(2, b >> 1); l.setSize(a, b); } }
   private pass(m: THREE.ShaderMaterial, src: THREE.Texture, dst: THREE.WebGLRenderTarget | null, sw: number, sh: number, clear = true) { m.uniforms.t.value = src; m.uniforms.px?.value.set(1 / sw, 1 / sh); this.q.material = m; this.r.setRenderTarget(dst); this.r.autoClear = clear; this.r.render(this.sc, this.cam); }
