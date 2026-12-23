@@ -1,7 +1,7 @@
 // 微信版入口
 import { screen, performance } from './shim';
-import { Stage } from '../../src/view/stage'; import { Game } from '../../src/game'; import { audio } from '../../src/audio'; import { vib } from '../../src/haptics'; import { save, persist } from '../../src/store'; import { PLAY_X, STAGES } from '../../src/data'; import { zoneOf } from '../../src/progress';
-import { loadFont, loadErrors, loadPics, pack, packProgress, REST } from './platform'; import { Overlay } from './layer'; import { UI } from './ui'; import { W, H } from './ui/env'; import { initAds } from './ads'; import { initOps } from './ops'; import { share, rank, enter } from './social'; import { roll } from './local';
+import { Stage } from '../../src/view/stage'; import { Game } from '../../src/game'; import { audio } from '../../src/audio'; import { vib } from '../../src/haptics'; import { save } from '../../src/store'; import { PLAY_X, STAGES } from '../../src/data'; import { zoneOf } from '../../src/progress';
+import { loadFont, loadErrors, loadPics, pack, packProgress, REST } from './platform'; import { Overlay } from './layer'; import { UI } from './ui'; import { W, H } from './ui/env'; import { initAds } from './ads'; import { initOps } from './ops'; import { share, rank, enter } from './social'; import { roll, local } from './local';
 declare const GameGlobal: Record<string, unknown>;
 
 (async () => {
@@ -24,13 +24,15 @@ declare const GameGlobal: Record<string, unknown>;
   // ---- 渲染：战斗时跟着战斗画面走；菜单只在有变化时画
   const frame0 = stage.frame.bind(stage); stage.frame = (s, dt) => { frame0(s, dt); ov.render(); };
   let last = performance.now(); const loop = (t: number) => { requestAnimationFrame(loop); const dt = Math.min(0.1, Math.max(0, (t - last) / 1000)); last = t; ui.step(dt); if (game.mode === 'play' && !game.frozen || !ui.dirty) return; ui.dirty = false; if (ui.overGame) stage.frame(game.sim, 0); else clear(); };
-  requestAnimationFrame(loop); requestAnimationFrame(game.loop);
+  stage.onRedraw = () => ov.render(); requestAnimationFrame(loop); requestAnimationFrame(game.loop);
+  // 切后台太久会被收走显卡资源：先存战果再暂停，自己恢复不了就请玩家重开
+  let back = 0; stage.onLost = on => { clearTimeout(back); if (on) { ui.hide(); back = setTimeout(() => wx.showModal({ title: '画面中断了', content: '手机收回了显卡资源，重新打开就好。进度和战果都已保存。', showCancel: false, confirmText: '重新打开', success: () => { wx.restartMiniProgram?.({}); } }), 3000) as unknown as number; } else ui.dirty = true; };
 
   // ---- 微信：分享、隐私、前后台
-  share.init(); initAds(); initOps(d => ui.dialog(d), () => ui.scr === 'title'); void rank.check(); wx.onNeedPrivacyAuthorization?.(async resolve => {
+  share.init(); initAds(); initOps(d => ui.dialog(d), () => ui.scr === 'title'); void rank.check().then(ok => { if (ok) rank.upload(local.top.best); }); wx.onNeedPrivacyAuthorization?.(async resolve => {
     const done = resolve as unknown as (o: { event: string }) => void; done({ event: 'exposureAuthorization' }); const ok = await ui.dialog({ title: '隐私保护提示', text: '好友榜需要读取“微信朋友关系”，只用来显示也玩过本游戏的好友和分数。请先阅读并同意隐私保护指引。', link: ['《万兵过境隐私保护指引》', () => { wx.openPrivacyContract?.({}); }], ok: '同意', no: '拒绝' }); done({ event: ok ? 'agree' : 'disagree' });
   });
   const visitFrom = (o: { query?: Record<string, string | undefined>; shareTicket?: string }) => { roll(); const m = enter(o); if (m) { void wx.showToast({ title: m, icon: 'none', duration: 2500 }); if (ui.scr === 'title') ui.show('title', true); } void ui.greet(); };
-  wx.onHide(() => { if (game.mode === 'play') { game.pause(true); ui.show('pause'); } audio.suspend(true); persist(); }); wx.onShow(o => { audio.suspend(false); visitFrom(o as never); }); wx.onAudioInterruptionEnd?.(() => audio.suspend(false)); wx.onMemoryWarning?.(() => { if (stage.quality > 0) stage.setQuality(stage.quality - 1); });
-  ui.show('title'); visitFrom(wx.getEnterOptionsSync?.() ?? wx.getLaunchOptionsSync() as never); ui.preload(); /* 自检脚本先设 __dev 才暴露内部对象，正式包里没有 */ if (GameGlobal.__dev) GameGlobal.__t = { g: game, ui, stage, get save() { return save; }, audio };
+  wx.onHide(() => { ui.hide(); audio.suspend(true); }); wx.onShow(o => { audio.suspend(false); visitFrom(o as never); }); wx.onAudioInterruptionEnd?.(() => audio.suspend(false)); wx.onMemoryWarning?.(() => { if (stage.quality > 0) stage.setQuality(stage.quality - 1); });
+  ui.show('title'); void ui.makeup().then(() => visitFrom(wx.getEnterOptionsSync?.() ?? wx.getLaunchOptionsSync() as never)); ui.preload(); /* 自检脚本先设 __dev 才暴露内部对象，正式包里没有 */ if (GameGlobal.__dev) GameGlobal.__t = { g: game, ui, stage, get save() { return save; }, audio };
 })().catch(e => console.error('[启动失败]', e));

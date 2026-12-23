@@ -11,3 +11,5 @@ export const SB = Math.max(14, H - (win.safeArea?.bottom ?? H) + 2);
 export const TR = Math.min(OX + CW - 14, CAP.l - 10);
 /** 矮屏（老款 iPhone、部分安卓） */
 export const LOW = H < 700;
+/** 更矮的屏幕：结算页要再省一行 */
+export const TINY = H < 600;

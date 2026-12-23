@@ -10,8 +10,8 @@ const manifest = {}, size = {}, keep = new Set();
 async function put(name, file, data) { const p = packOf(name), dst = path.join(OUT, 'pk', p, file); await mkdir(path.dirname(dst), { recursive: true }); await writeFile(dst, data); keep.add(dst); manifest[name] = [p, file]; size[p] = (size[p] ?? 0) + data.length; }
 
 // ---- 图片：webp 不能上传，转 jpg。法线和材质通道不做色度抽样，否则会串色
-/** 模型的材质通道和大片纯色的自发光减半：手机屏幕上看不出，显存省一大截。夜都的窗灯细，保留原尺寸 */
-const half = name => /_orm$/.test(name) || /_glow$/.test(name) && !name.startsWith('cityN');
+/** 模型的材质通道和大片纯色的自发光减半：手机屏幕上看不出，显存省一大截。城市的两张源文件已由 tools/shrink.mjs 减过，不再减 */
+const half = name => /_(orm|glow)$/.test(name) && !name.startsWith('city');
 async function jpg(buf, key, name) {
   const data = /_(nrm|orm)$/.test(name) || /^particles$/.test(name), c = path.join(CACHE, `${VER}_${key}.jpg`); if (existsSync(c)) return readFile(c);
   let im = sharp(buf).removeAlpha(); const mt = await sharp(buf).metadata(); if (half(name) && mt.width >= 1024) im = im.resize(mt.width / 2, mt.height / 2);

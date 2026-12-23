@@ -14,7 +14,7 @@ const hash = (n: number) => { let x = Math.imul(n ^ 0x5bd1e995, 0x27d4eb2d); x ^
 
 export class World {
   root = new THREE.Group(); zone = 0; sun = new THREE.DirectionalLight(); hemi = new THREE.HemisphereLight();
-  private road!: THREE.Mesh; private roadM!: THREE.MeshStandardMaterial; private inst: Record<string, THREE.InstancedMesh> = {}; private towers: THREE.InstancedMesh[] = []; private deep!: THREE.Mesh; private deepM: THREE.ShaderMaterial; private cars: THREE.InstancedMesh; private cache = new Map<number, Promise<{ apply(): void; free(): void }>>(); private want = 0; private pm: THREE.PMREMGenerator; private zg: THREE.Group | null = null; time = 0;
+  private road!: THREE.Mesh; private roadM!: THREE.MeshStandardMaterial; private inst: Record<string, THREE.InstancedMesh> = {}; private towers: THREE.InstancedMesh[] = []; private deep!: THREE.Mesh; private deepM: THREE.ShaderMaterial; private cars: THREE.InstancedMesh; private cache = new Map<number, Promise<{ apply(): void; free(): void; relight(): void }>>(); private want = 0; private pm: THREE.PMREMGenerator; private zg: THREE.Group | null = null; time = 0;
   constructor(private scene: THREE.Scene, private r: THREE.WebGLRenderer) {
     this.pm = new THREE.PMREMGenerator(r); scene.add(this.root, this.sun, this.sun.target, this.hemi); this.sun.position.set(-13, 24, 9); this.sun.target.position.set(0, 0, -9); this.sun.castShadow = true; const c = this.sun.shadow.camera; c.left = -12; c.right = 12; c.top = 30; c.bottom = -24; c.near = 2; c.far = 70; this.sun.shadow.mapSize.set(1536, 2560); this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.045;
     this.road = new THREE.Mesh(new THREE.PlaneGeometry(RW * 2, TL * 11), new THREE.MeshStandardMaterial()); this.road.rotation.x = -Math.PI / 2; this.road.position.z = -TL * 11 / 2 + 16; this.road.receiveShadow = true; this.root.add(this.road);
@@ -33,7 +33,7 @@ export class World {
     let p = this.cache.get(z); if (p) return p; const c = ZCFG[z];
     p = (async () => {
       const [bridge, city, col, nrm, orm, em, sky] = await Promise.all([glb('bridge' + z), glb(c.towers), tex(`road${z}_col`, true, true), tex(`road${z}_nrm`, false, true), tex(`road${z}_orm`, false, true), z > 1 ? tex(`road${z}_emit`, true, true) : null, tex('sky' + z)]);
-      sky.mapping = THREE.EquirectangularReflectionMapping; const envRT = this.pm.fromEquirectangular(sky), env = envRT.texture; const g = new THREE.Group(), inst: Record<string, THREE.InstancedMesh> = {}; const cnt: Record<string, number> = { rail: 18, lamp: 12, pylon: 4 };
+      sky.mapping = THREE.EquirectangularReflectionMapping; let envRT = this.pm.fromEquirectangular(sky); const g = new THREE.Group(), inst: Record<string, THREE.InstancedMesh> = {}; const cnt: Record<string, number> = { rail: 18, lamp: 12, pylon: 4 };
       bridge.scene.traverse(o => { const m = o as THREE.Mesh; if (!m.isMesh) return; const mt = m.material as THREE.MeshStandardMaterial; mt.emissiveIntensity = z === 1 ? 1.6 : 2.6; const n = o.name.replace(/[^a-z]/g, ''); const im = new THREE.InstancedMesh(m.geometry, mt, cnt[n]); im.frustumCulled = false; im.receiveShadow = true; im.castShadow = n !== 'rail'; inst[n] = im; g.add(im); });
       // 斜拉索
       const cg: THREE.BufferGeometry[] = []; for (const s of [-1, 1]) for (const dz of [-23, -16, -9, 9, 16, 23]) { const a = new THREE.Vector3(s * 5.35, 16, 0), b = new THREE.Vector3(s * 4.8, 1, dz), l = a.distanceTo(b); const y = new THREE.CylinderGeometry(0.055, 0.055, l, 5, 1, true); y.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, b.clone().sub(a).normalize())); y.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2); cg.push(y); }
@@ -44,12 +44,14 @@ export class World {
       // 战斗中换战区：贴图一帧传一张，免得切换那一刻卡一下
       if (gentle) for (const t of T) { this.r.initTexture(t); await new Promise(r => requestAnimationFrame(r)); }
       const free = () => { for (const t of T) { t.dispose(); (t.source.data as ImageBitmap | null)?.close?.(); } for (const x of G) x.dispose(); g.traverse(o => { if (o instanceof THREE.InstancedMesh) o.dispose(); }); envRT.dispose(); };
-      return { free, apply: () => { if (this.zg) this.root.remove(this.zg); this.zg = g; this.root.add(g); this.inst = inst; this.towers = tw; this.roadM = rm; this.road.material = rm; this.scene.background = sky; this.scene.backgroundRotation.y = this.scene.environmentRotation.y = c.rot; this.scene.backgroundIntensity = z === 3 ? 0.9 : 1; this.scene.environment = env; this.scene.environmentIntensity = c.env; } };
-    })(); this.cache.set(z, p); return p;
+      return { free, relight: () => { envRT = this.pm.fromEquirectangular(sky); this.scene.environment = envRT.texture; }, apply: () => { if (this.zg) this.root.remove(this.zg); this.zg = g; this.root.add(g); this.inst = inst; this.towers = tw; this.roadM = rm; this.road.material = rm; this.scene.background = sky; this.scene.backgroundRotation.y = this.scene.environmentRotation.y = c.rot; this.scene.backgroundIntensity = z === 3 ? 0.9 : 1; this.scene.environment = envRT.texture; this.scene.environmentIntensity = c.env; } };
+    })(); this.cache.set(z, p); p.catch(() => { if (this.cache.get(z) === p) this.cache.delete(z); }); return p; // 下载失败的不留，重试时重新下
   }
-  preload(z: number) { void this.load(z, true).catch(() => { this.cache.delete(z); }); }
+  preload(z: number) { void this.load(z, true).catch(() => { /* 真正要用时会再下一次 */ }); }
+  /** 显卡上下文恢复后，环境反光是画出来的，要重画一遍 */
+  async relight() { this.pm = new THREE.PMREMGenerator(this.r); (await this.cache.get(this.zone))?.relight(); }
   async set(z: number) {
-    this.want = z; const { apply } = await this.load(z); if (this.zone === z || this.want !== z) return; this.zone = z; apply(); for (const [k, p] of this.cache) if (k !== z) { this.cache.delete(k); void p.then(x => x.free(), () => {}); } // 显存只留当前战区，手机上一个战区就有几十兆
+    this.want = z; const { apply } = await this.load(z); if (this.want !== z) return; const same = this.zone === z; if (!same) { this.zone = z; apply(); } for (const [k, p] of this.cache) if (k !== z) { this.cache.delete(k); void p.then(x => x.free(), () => {}); } if (same) return; // 显存只留当前战区，手机上一个战区就有几十兆
     const c = ZCFG[z]; this.scene.fog = new THREE.Fog(c.fog, c.near, c.far); this.sun.color.setHex(c.sun); this.sun.intensity = c.sunI; this.hemi.color.setHex(c.hemi[0]); this.hemi.groundColor.setHex(c.hemi[1]); this.hemi.intensity = c.hemi[2]; const u = this.deepM.uniforms; u.c.value.setHex(c.deep); u.f.value.setHex(c.fog); u.nf.value.set(c.near + 30, c.far); u.mode.value = c.mode; this.deep.position.y = c.base;
   }
   update(dist: number, dt: number) {
@@ -65,5 +67,5 @@ export class World {
     this.towers.forEach((t, k) => { t.count = cn[k]; t.instanceMatrix.needsUpdate = true; });
     Q.identity(); S.set(1, 1, 1); for (let i = 0; i < 36; i++) { const s = i % 2 ? 1 : -1, sp = (12 + hash(i) * 14) * (i % 4 < 2 ? 1 : -1), L = 190, z = ((hash(i * 3) * L + this.time * sp + dist) % L + L) % L - L + 12; T.set(s * (9.5 + hash(i * 5) * 7), -9 - hash(i * 7) * 16, z); M.compose(T, Q, S); this.cars.setMatrixAt(i, M); } this.cars.instanceMatrix.needsUpdate = true; this.cars.visible = !rock;
   }
-  shadows(q: number) { this.sun.castShadow = q > 0; const s = this.sun.shadow; if (q === 1) s.mapSize.set(1024, 1536); s.map?.dispose(); s.map = null; }
+  shadows(q: number) { this.sun.castShadow = q > 0; const s = this.sun.shadow; if (q === 1) s.mapSize.set(1024, 1536); else s.mapSize.set(1536, 2560); s.map?.dispose(); s.map = null; }
 }
