@@ -28,6 +28,7 @@ export class Crowd {
     d.onBeforeCompile = s => { Object.assign(s.uniforms, U); s.vertexShader = HEAD + s.vertexShader.replace('#include <begin_vertex>', 'vec3 transformed=eul(iB.xyz)*vatP(iC.x)*iA.w+iA.xyz;'); }; d.customProgramCacheKey = () => 'vatd';
     this.mesh = new THREE.Mesh(g, m); this.mesh.customDepthMaterial = d; this.mesh.frustumCulled = false; this.mesh.castShadow = o.cast ?? true; this.mesh.receiveShadow = true;
   }
+  /** 换成简化网格。动作按顶点编号从贴图里取，所以只换三角形索引就行 */ detail(low: boolean) { this.geo.index = low ? this.vat.lod : this.vat.geo.index; }
   begin() { this.n = 0; }
   /** phase 0..1；fx: flash 白闪, tint >0 炽热 <0 传送青光 */
   put(x: number, y: number, z: number, scale: number, yaw: number, clip: string, phase: number, flash = 0, tint = 0, pitch = 0, roll = 0) {

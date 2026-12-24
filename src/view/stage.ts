@@ -20,11 +20,21 @@ export class Stage {
   /** 显卡上下文丢了没有。手机切后台太久或内存紧张时会被系统收走 */ gone = false; onLost: ((lost: boolean) => void) | null = null; /** 改了画布大小、自己补画一帧之后调用，微信版在这里叠上界面 */ onRedraw: (() => void) | null = null; private live = false;
   constructor(public canvas: HTMLCanvasElement) {
     this.r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false }); this.r.shadowMap.enabled = true; this.r.shadowMap.type = THREE.PCFShadowMap; this.r.toneMapping = THREE.ACESFilmicToneMapping; this.world = new World(this.scene, this.r); this.r.info.autoReset = false;
+    this.msaa = this.probe();
     canvas.addEventListener('webglcontextlost', () => { this.gone = true; this.onLost?.(true); }); canvas.addEventListener('webglcontextrestored', () => { this.gone = false; void this.world.relight().then(() => { this.redraw(); this.onLost?.(false); }); });
+  }
+  /** 16 位浮点画布能开几倍抗锯齿；-1 是根本画不上去，只能用省电画质，否则黑屏 */ private msaa = 4;
+  private probe() {
+    try {
+      const g = this.r.getContext() as WebGL2RenderingContext; if (!this.r.extensions.has('EXT_color_buffer_float') && !this.r.extensions.has('EXT_color_buffer_half_float')) return -1; const fb = g.createFramebuffer(), rb = g.createRenderbuffer(), ok = g.FRAMEBUFFER_COMPLETE; g.getError(); g.bindFramebuffer(g.FRAMEBUFFER, fb); g.bindRenderbuffer(g.RENDERBUFFER, rb); let n = -1;
+      for (const s of [4, 2, 0]) { if (s) g.renderbufferStorageMultisample(g.RENDERBUFFER, s, g.RGBA16F, 8, 8); else g.renderbufferStorage(g.RENDERBUFFER, g.RGBA16F, 8, 8); g.framebufferRenderbuffer(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.RENDERBUFFER, rb); if (g.getError() === g.NO_ERROR && g.checkFramebufferStatus(g.FRAMEBUFFER) === ok) { n = s; break; } }
+      g.bindRenderbuffer(g.RENDERBUFFER, null); g.bindFramebuffer(g.FRAMEBUFFER, null); g.deleteRenderbuffer(rb); g.deleteFramebuffer(fb); return n;
+    } catch { return 0; }
   }
   /** 分辨率缩放：高刷模式下用一点清晰度换帧率 */
   setRes(k: number) { this.res = k; this.resize(this.W, this.H); }
-  setQuality(q: number) { this.quality = q; if (q > 0 && !this.post) this.post = new Post(this.r, 4); if (q === 0) { this.post?.dispose(); this.post = null; } this.world.shadows(q); if (this.world.zone) this.grade(); this.resize(this.W, this.H); }
+  private crowds: Crowd[] = [];
+  setQuality(q: number) { if (this.msaa < 0) q = 0; this.quality = q; if (q > 0 && !this.post) this.post = new Post(this.r, this.msaa); if (q === 0) { this.post?.dispose(); this.post = null; } this.world.shadows(q); this.crowds.forEach(u => u.detail(q === 0)); if (this.world.zone) this.grade(); this.resize(this.W, this.H); }
   private grade() { const c = ZCFG[this.world.zone]; this.post?.grade(c.tint, c.expo, c.sat); this.r.toneMappingExposure = c.expo * 0.9; }
   resize(w: number, h: number) { this.W = w; this.H = h; const dpr = Math.min(plat.dpr(), [1.25, 1.6, 2][this.quality]) * this.res; this.r.setPixelRatio(dpr); this.r.setSize(w, h, false); this.post?.size(Math.round(w * dpr), Math.round(h * dpr)); this.cam.aspect = w / h; this.cam.updateProjectionMatrix(); this.redraw(); }
   /** 改画布大小会清空画面，暂停和结算时不会自己重画，所以立刻补一帧 */
@@ -37,7 +47,7 @@ export class Stage {
     const o = (t: THREE.Texture[], rim: THREE.Color, emitI: number, env = 1) => ({ map: t[0], nrm: t[1], orm: t[2], emit: t[3], emitI, rim, env }); const ally = new THREE.Color(0.16, 0.30, 0.42), foe = new THREE.Color(0.55, 0.10, 0.05);
     this.U = { trooper: new Crowd(vt, 60, o(T, ally, 5, 1.15)), heavy: new Crowd(vh, 14, o(H, ally, 5, 1.3)), mech: new Crowd(vm, 6, { map: mt, rim: ally, rough: 0.5, metal: 0.35, env: 1.2 }) };
     this.M = { [CRAWLER]: new Crowd(vc, 480, o(F, foe, 5)), [DRONE]: new Crowd(vd, 90, o(F, foe, 6)), [BRUTE]: new Crowd(vb, 22, o(B, foe, 6, 1.2)) }; const CAP = [90, 340, 16, 10, 12, 10, 6, 4], warm = new THREE.Color(0.6, 0.36, 0.05); KIT.forEach((k, i) => { this.M[k] = new Crowd(kv[i], CAP[i], o(kit, k === GOLD ? warm : foe, 5, 1.1)); });
-    for (const u of [...Object.values(this.U), ...Object.values(this.M)]) this.scene.add(u.mesh); this.parts = new Sprites(1300, atlas, false); this.decal = new Sprites(150, atlas, true); this.tr = new Tracers(900); this.scene.add(this.parts.mesh, this.decal.mesh, this.tr.mesh, this.nums.mesh);
+    this.crowds = [...Object.values(this.U), ...Object.values(this.M)]; for (const u of this.crowds) { u.detail(this.quality === 0); this.scene.add(u.mesh); } this.parts = new Sprites(1300, atlas, false); this.decal = new Sprites(150, atlas, true); this.tr = new Tracers(900); this.scene.add(this.parts.mesh, this.decal.mesh, this.tr.mesh, this.nums.mesh);
     props.scene.traverse(x => { const m = x as THREE.Mesh; if (!m.isMesh) return; const mm = m.material as THREE.MeshStandardMaterial; mm.emissiveIntensity = 4; m.castShadow = m.receiveShadow = true; if (x.name.startsWith('gate')) this.frame3 = m; if (x.name.startsWith('pod')) this.podM = m; if (x.name.startsWith('barrel')) { this.barrels = new THREE.InstancedMesh(m.geometry, mm, 12); this.barrels.frustumCulled = false; this.barrels.castShadow = true; this.scene.add(this.barrels); } });
     this.ship = gun.scene; this.ship.visible = false; this.ship.traverse(x => { if ((x as THREE.Mesh).isMesh) (x as THREE.Mesh).castShadow = true; }); this.scene.add(this.ship);
     this.debris = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(0.17), new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.5 }), 150); this.debris.frustumCulled = false; this.debris.castShadow = true; for (let i = 0; i < 150; i++) { this.debris.setColorAt(i, new THREE.Color([0xc01810, 0x35353c, 0x8a1410, 0x55555e][i % 4])); this.db.push({ x: 0, y: -9, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, w: 0, s: 0, life: 0 }); } this.scene.add(this.debris);

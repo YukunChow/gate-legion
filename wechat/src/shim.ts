@@ -38,3 +38,7 @@ export const localStorage = {
 
 /** three 的加载管理器会构造它；资源都在包里，不需要真的取消 */
 export const AbortController: any = G.AbortController ?? class { signal = { aborted: false, addEventListener() {}, removeEventListener() {} }; abort() {} };
+
+/** three 的贴图管理用到；iOS 14.5 以前没有。退化成普通引用：贴图不会自动回收，但能正常玩 */
+export const WeakRef: any = G.WeakRef ?? class { constructor(private o: unknown) {} deref() { return this.o; } };
+export const FinalizationRegistry: any = G.FinalizationRegistry ?? class { register() {} unregister() {} };

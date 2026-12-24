@@ -58,6 +58,7 @@ npm run build    # 类型检查并打包到 dist/
 | `tools/balance.ts` | 平衡测试，用模拟玩家跑全部关卡 |
 | `tools/stage-seeds.ts` | 按目标胜率调每关难度 |
 | `tools/shrink.mjs` | 把模型里过大的贴图减半，省显存 |
+| `tools/lod.mjs` | 给士兵和怪物做简化网格，最低画质用；重新导出 `.vat` 后要再跑一次 |
 | `tools/blender/` | 模型、贴图、封面的生成脚本（原始素材需自行下载）；怪物见 `monsters.py` |
 
 开发模式支持调试参数，例如 `?go=5&lv=2&t=40`：第 5 关、2 级养成、快进到 40 秒。

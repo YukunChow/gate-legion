@@ -1,8 +1,8 @@
-// 微信版打包：代码打成 game.js；资源转成微信允许的格式并按分包摆放。用法：node wechat/build.mjs [--bench 真机性能测试版]
+// 微信版打包：代码打成 game.js；资源转成微信允许的格式并按分包摆放。用法：node wechat/build.mjs [--test 真机自检版 | --bench 真机性能剖析版]
 import { build } from 'esbuild'; import sharp from 'sharp'; import wawoff from 'wawoff2';
 import { mkdir, readFile, writeFile, readdir, stat, copyFile, rm } from 'node:fs/promises'; import { existsSync } from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
-const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url))), SRC = path.join(ROOT, 'public/assets'), OUT = path.join(ROOT, 'wechat/dist'), CACHE = path.join(ROOT, 'wechat/.cache');
-const APPID = 'wxe0693cff524745e9', VER = 'v3', BENCH = process.argv.includes('--bench'); // 改了转码参数就换 VER，让缓存失效
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url))), SRC = path.join(ROOT, 'public/assets'), OUT = path.resolve(ROOT, process.env.WX_OUT ?? 'wechat/dist'), CACHE = path.join(ROOT, 'wechat/.cache');
+const APPID = 'wxe0693cff524745e9', VER = 'v3', MODE = ['test', 'bench', 'ask'].find(m => process.argv.includes('--' + m)) ?? '', ENTRY = MODE ? 'selftest' : 'main'; // 改了转码参数就换 VER，让缓存失效
 
 // ---- 分包：战斗必需的放 core，战区、首领、音乐按需下载
 const packOf = f => { const n = path.basename(f).replace(/\.\w+$/, ''); if (f.startsWith('music/')) return 'music'; if (/^(siege|warlord|executioner|overseer)(_\d)?$/.test(n)) return 'boss'; if (/^(road|bridge|sky)1/.test(n) || n.startsWith('cityD')) return 'z1'; if (/^(road|bridge|sky)2/.test(n) || n.startsWith('cliff')) return 'z2'; if (/^(road|bridge|sky)3/.test(n) || n.startsWith('cityN')) return 'z3'; return 'core'; };
@@ -36,11 +36,11 @@ for (const f of await walk('models')) { const n = path.basename(f), b = await re
 for (const d of ['sfx', 'music']) for (const f of await walk(d)) await put(f, path.basename(f), await readFile(path.join(SRC, f)));
 for (const p of Object.keys(size)) { const g = path.join(OUT, 'pk', p, 'game.js'); await writeFile(g, '// 分包入口：只装资源，没有代码\n'); keep.add(g); }
 await mkdir(path.join(OUT, 'font'), { recursive: true }); await writeFile(path.join(OUT, 'font/num.ttf'), await wawoff.decompress(await readFile(path.join(SRC, 'fonts/SairaCondensedwght900.woff2'))));
-for (const p of await readdir(path.join(OUT, 'pk'))) for (const f of await readdir(path.join(OUT, 'pk', p))) { const x = path.join(OUT, 'pk', p, f); if (!keep.has(x)) await rm(x); }
+for (const p of await readdir(path.join(OUT, 'pk'))) for (const f of await readdir(path.join(OUT, 'pk', p))) { const x = path.join(OUT, 'pk', p, f); if (!keep.has(x)) await rm(x, { recursive: true }); }
 
-// ---- 界面图片进主包：带透明的转 png，其余转 jpg
-const UI = path.join(OUT, 'ui'); await rm(UI, { recursive: true, force: true }); await mkdir(UI, { recursive: true }); let uiSize = 0;
-const ui = async (name, img) => { const b = await img.toBuffer(); uiSize += b.length; await writeFile(path.join(UI, name), b); }, src = f => path.join(SRC, 'ui', f), png = i => i.png({ palette: true, quality: 88, effort: 10 }), jq = i => i.removeAlpha().jpeg({ quality: 82, mozjpeg: true });
+// ---- 界面图片：带透明的转 png，其余转 jpg。开机画面和默认分享图进主包，其余跟着 core 走，主包小了首屏才快
+const UI = path.join(OUT, 'ui'), UI2 = path.join(OUT, 'pk/core/ui'); for (const d of [UI, UI2]) { await rm(d, { recursive: true, force: true }); await mkdir(d, { recursive: true }); } let uiSize = 0;
+const ui = async (name, img) => { const b = await img.toBuffer(), first = /^(logo|cover|share)\./.test(name); if (first) uiSize += b.length; else size.core += b.length; await writeFile(path.join(first ? UI : UI2, name), b); }, src = f => path.join(SRC, 'ui', f), png = i => i.png({ palette: true, quality: 88, effort: 10 }), jq = i => i.removeAlpha().jpeg({ quality: 82, mozjpeg: true });
 await ui('logo.png', png(sharp(path.join(ROOT, 'wechat/assets/logo.png')))); await ui('cover.jpg', jq(sharp(src('cover.webp')))); for (const z of [1, 2, 3]) await ui(`zone${z}.jpg`, jq(sharp(src(`zone${z}.webp`))));
 for (const f of await readdir(path.join(SRC, 'ui'))) if (/^(bs|ic|foe)_/.test(f) && !/^foe_(ant|crawler)\./.test(f)) await ui(f.replace('.webp', '.png'), png(sharp(src(f))));
 { // 分享图用真实战斗画面：battle1-3 给战书、支援和战报打底，share 是默认卡片（5:4）
@@ -52,8 +52,8 @@ for (const f of await readdir(path.join(SRC, 'ui'))) if (/^(bs|ic|foe)_/.test(f)
 // ---- 代码
 const web = path.join(ROOT, 'src/platform/index.ts');
 const r = await build({
-  entryPoints: [path.join(ROOT, `wechat/src/${BENCH ? 'bench' : 'main'}.ts`)], bundle: true, outfile: path.join(OUT, 'game.js'), format: 'iife', target: 'es2018', minify: true, legalComments: 'none', charset: 'utf8', metafile: true, banner: { js: '"use strict";' },
-  inject: [path.join(ROOT, 'wechat/src/shim.ts')], define: { self: 'GameGlobal', window: 'GameGlobal', __MANIFEST__: JSON.stringify(manifest), __BUILD__: JSON.stringify(new Date().toLocaleString('sv').slice(5, 16)) },
+  entryPoints: [path.join(ROOT, `wechat/src/${ENTRY}.ts`)], bundle: true, outfile: path.join(OUT, 'game.js'), format: 'iife', target: 'es2018', minify: true, legalComments: 'none', charset: 'utf8', metafile: true, banner: { js: '"use strict";' },
+  inject: [path.join(ROOT, 'wechat/src/shim.ts')], define: { self: 'GameGlobal', window: 'GameGlobal', __MANIFEST__: JSON.stringify(manifest), __MODE__: JSON.stringify(MODE) },
   plugins: [{ name: 'platform', setup(b) { b.onResolve({ filter: /\/platform$/ }, a => { const p = path.resolve(a.resolveDir, a.path, 'index.ts'); return p === web ? { path: path.join(ROOT, 'wechat/src/platform.ts') } : undefined; }); } }],
 });
 await build({ entryPoints: [path.join(ROOT, 'wechat/open-data/index.js')], outfile: path.join(OUT, 'open-data/index.js'), target: 'es2018', minify: true, charset: 'utf8' });

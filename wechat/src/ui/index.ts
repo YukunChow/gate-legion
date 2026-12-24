@@ -1,14 +1,14 @@
 // 微信版界面：页面、弹窗、结算。样式与网页版 src/ui.ts 一致，另有好友排行和分享
 import { Layer, Flash, quad, type Overlay, type K } from '../layer'; import { Painter, C, poly, grad, type Hot, type Pt } from './draw'; import { BattleHud } from './hud'; import { W, H, CW, OX, CAP, SB, TR, LOW, TINY } from './env';
-import { pic, pack, packProgress } from '../platform'; import { ads, track } from '../../../src/services'; import { askUpdate } from '../ops'; import { local, keep, roll, pay, weekEnds, AID, AID_MAX, CRATE } from '../local'; import { share, rank, visit, aidDone, clearVisit } from '../social';
-import type { Game, Hud } from '../../../src/game'; import { reviveMen, type Sim, type BossState } from '../../../src/sim'; import { save, persist, wipe, STA_MAX } from '../../../src/store'; import { audio } from '../../../src/audio'; import { haptic, vib } from '../../../src/haptics';
+import { pic, pack, packProgress, restart } from '../platform'; import { ads, track } from '../../../src/services'; import { askUpdate } from '../ops'; import { local, keep, roll, pay, weekEnds, AID, AID_MAX, CRATE } from '../local'; import { share, rank, visit, aidDone, clearVisit } from '../social';
+import type { Game, Hud } from '../../../src/game'; import { reviveMen, type Sim, type BossState } from '../../../src/sim'; import { save, persist, wipe, STA_MAX } from '../../../src/store'; import { audio } from '../../../src/audio'; import { haptic, vib } from '../../../src/haptics'; import { safe } from '../../../src/safe';
 import { WEAPONS, WEAPON_IDS, WEAPON_PRICE, SKILLS, SKILL_IDS, SKILL_MAX, SKILL_PERK, SKILL_UP, skillCost, TALENTS, talentCost, ZONES, FOES, newFoes, STAGES, BOSSES, VERSION, bossOf, threatOf, PERKS, PERK_MAX, perkDesc, type PerkId, type SkillId, type WeaponId } from '../../../src/data'; import { fmt, pts, clock, zoneOf, code, reward, cleared, starSum, MERITS, DAILY, TIPS, stamina, spend, refill, staNote, staInfo, reviveMax, intro, markMet, canUpgrade, canClaim, isClaimed, sorted, skillNext, upgrade, upSkill, buy, claim, settle, snap, recover, gapNow, gapPast, whereOf, nextUp, perksOf, type Gap, type Merit, type Result } from '../../../src/progress';
 
 const X = OX + 14, IW = CW - 28, R = OX + CW - 14, TOP = CAP.b + 12, ease = (t: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3), PANEL = ['pause', 'pick', 'win', 'lose', 'endlessover', 'revive', 'crate'];
 interface Row { h: number; d: (p: Painter, y: number) => void }
 interface Block { h: number; d: (p: Painter, x: number, y: number, w: number) => void }
 interface Press { id: number; hot: Hot | null; at: 'page' | 'list' | 'pop'; x0: number; y0: number; y: number; t: number; v: number; moved: boolean }
-export interface Dialog { title: string; en?: string; text: string; ok: string; no?: string; link?: [string, () => void]; coin?: number; icon?: string }
+export interface Dialog { title: string; en?: string; text: string; ok: string; no?: string; link?: [string, () => void]; coin?: number; icon?: string; /** 在点按的当下同步执行。微信的授权接口只认点击当时的调用，等 Promise 就晚了 */ on?: (ok: boolean) => void }
 
 /** 健康游戏忠告，加载页必须展示 */
 const HEALTH = ['抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。', '适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。'];
@@ -50,7 +50,7 @@ export class UI implements Hud {
   private act(s: string) {
     const [a, v = ''] = s.split(':'), g = this.g; audio.unlock(); haptic('tap'); if (a !== 'none') audio.play(['go', 'endless'].includes(a) ? 'confirm' : 'click', 0.8);
     switch (a) {
-      case 'reload': wx.restartMiniProgram?.({}); break;
+      case 'reload': restart(); break;
       case 'title': g.mode = 'menu'; this.show('title'); askUpdate(); break;
       case 'map': case 'armory': case 'merit': case 'board': case 'crate': if (g.mode === 'over') g.mode = 'menu'; roll(); this.show(a); break;
       case 'settings': this.from = this.scr === 'pause' ? 'pause' : 'title'; this.wiping = false; this.show('settings'); break; case 'setback': this.show(this.from); break;
@@ -96,6 +96,8 @@ export class UI implements Hud {
     const inList = !pop && this.list.visible && y >= this.view.y && y <= this.view.y + this.view.h, at = pop ? 'pop' : inList ? 'list' : 'page', hot = pop ? this.find(this.phots, x, y) : inList ? this.find(this.lhots, x, y - this.view.y + this.off) : this.find(this.hots, x, y); this.vel = 0; this.press = { id, hot: hot && !hot.dis ? hot : null, at, x0: x, y0: y, y, t: this.now, v: 0, moved: false }; const h = this.press.hot; if (!h) return true;
     if (h.slide) h.slide((x - h.x) / h.w, false); else { const dy = at === 'list' ? this.view.y - this.off : 0; (pop ? this.popFlash : this.flash).show(h.poly.map(([a, b]) => [a, b + dy] as Pt)); } this.dirty = true; return true;
   }
+  /** 手指已经离开、却没收到抬手事件的按下，作废掉。held 是还按在屏幕上的手指 */
+  release(held: number[]) { if (!this.press || held.includes(this.press.id)) return; this.press = null; this.flash.hide(); this.popFlash.hide(); this.dirty = true; }
   move(id: number, x: number, y: number) {
     const p = this.press; if (!p || p.id !== id) return; if (p.hot?.slide) { p.hot.slide((x - p.hot.x) / p.hot.w, false); return; } const d = p.y - y; if (!p.moved && Math.hypot(x - p.x0, y - p.y0) > 10) { p.moved = true; this.flash.hide(); this.popFlash.hide(); this.dirty = true; } if (p.moved && p.at === 'list') { this.scroll(d); const dt = Math.max(0.008, this.now - p.t); p.v = p.v * 0.5 + d / dt * 0.5; } p.y = y; p.t = this.now;
   }
@@ -119,7 +121,7 @@ export class UI implements Hud {
   dialog(d: Dialog): Promise<boolean> {
     this.popDone?.(false); this.rankOff(); const w = Math.min(CW * 0.86, 340), x = W / 2 - w / 2, iw = w - 40; let th = 0; new Layer0(k => { th = new Painter(k).lines(d.text, 14, iw).length * 14 * 1.55; }); const h = 26 + 34 + (d.coin ? 44 : 0) + 8 + th + 16 + 54 + (d.no ? 10 + 46 : 0) + (d.link ? 34 : 0) + 20, y = (H - h) / 2; this.popLink = d.link?.[1] ?? null;
     this.pop.visible = this.popVeil.visible = true; this.popT = 0; this.pop.draw(k => { const p = new Painter(k); this.plate(p, x, y, w, h, C.or); let q = y + 26; p.text(d.title, W / 2, q + 15, 25, { a: 'center' }); q += 42; if (d.coin) { p.coin(W / 2, q + 18, '+' + d.coin, 32, C.or2, 'center'); q += 44; } q += 6; p.para(d.text, x + 20, q + 7, 14, iw, { a: 'center', c: '#c6d4ea', b: false }, 1.55); q += th; if (d.link) { p.text(d.link[0], W / 2, q + 14, 14, { a: 'center', c: C.cy }); p.hot('rect', W / 2 - 100, q, 200, 30, 0, 'poplink'); q += 34; } q += 10; p.btn('go', x + 20, q, iw, 54, 'popok', { label: d.ok, icon: d.icon }); q += 64; if (d.no) p.btn('alt', x + 20, q, iw, 46, 'popno', { label: d.no, px: 16 }); this.phots = p.hots; }); this.dirty = true;
-    return new Promise(r => { this.popDone = r; });
+    return new Promise(r => { this.popDone = ok => { safe(() => d.on?.(ok))(); r(ok); }; });
   }
   /** 体力弹窗。回满了返回 true */
   private async staAsk() { const d = staInfo(); if (!d.ok) { await this.dialog({ ...d, ok: '知道了' }); return false; } if (!await this.dialog({ ...d, no: '再等等', icon: ads.on ? 'ad' : undefined })) return false; if (stamina() < 1) { if (!await ads.play('stamina')) return false; refill(); } audio.play('reward'); haptic('good'); return true; }
