@@ -10,6 +10,8 @@ export const plat = {
   /** 平台自带的震动，参数是优先级 0–5；网页版没有，走 navigator.vibrate */
   buzz: null as ((prio: number) => void) | null,
   dpr: () => window.devicePixelRatio || 1,
+  /** 自动画质从哪一档起步：2 高、1 中、0 省电 */
+  tier: 2,
   canvas(w: number, h: number): HTMLCanvasElement { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; },
   texture: (name: string): Promise<THREE.Texture> => texLoader.loadAsync(`${BASE}tex/${name}.webp`),
   glb: (name: string): Promise<GLTF> => gltf.loadAsync(`${BASE}models/${name}.glb`),

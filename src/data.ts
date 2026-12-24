@@ -52,7 +52,7 @@ export const SKILLS: Record<SkillId, { id: SkillId; name: string; desc: string; 
   overdrive: { id: 'overdrive', name: '军团过载', desc: '全军射速变成三倍，射程变远，子弹贯穿成排目标。', dur: 7, css: '#ff5a8a' },
 };
 /** 版本号，显示在设置页，发版时改 */
-export const VERSION = '1.4.0';
+export const VERSION = '1.4.1';
 export const SKILL_IDS = Object.keys(SKILLS) as SkillId[];
 
 // 技能等级：l 从 0 起，界面显示 Lv.(l+1)。升到 Lv.4 多一个看得见的新效果
